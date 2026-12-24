@@ -98,20 +98,22 @@ type Controller struct {
 	runtime        *omni.Runtime
 	recordingFn    func() string
 
-	phase   *core.Signal[string]
-	status  *core.Signal[string]
-	last    *core.Signal[string]
-	partial *core.Signal[string]
-	warn    *core.Signal[string]
+	phase       *core.Signal[string]
+	status      *core.Signal[string]
+	last        *core.Signal[string]
+	partial     *core.Signal[string]
+	warn        *core.Signal[string]
+	capsuleDone *core.Signal[string]
 
-	sessionID    int64
-	stopCh       chan struct{}
-	cancelCh     chan struct{}
-	activeCancel context.CancelFunc
-	cancelScope  *core.Scope
-	frontPID     int
-	capsule      *desktop.Window
-	tray         *desktop.Tray
+	sessionID      int64
+	capsuleDoneSeq uint64
+	stopCh         chan struct{}
+	cancelCh       chan struct{}
+	activeCancel   context.CancelFunc
+	cancelScope    *core.Scope
+	frontPID       int
+	capsule        *desktop.Window
+	tray           *desktop.Tray
 }
 
 func NewController(app *core.Scope) *Controller {
@@ -145,6 +147,7 @@ func newController(app *core.Scope, cfg config.Config) *Controller {
 		last:          core.NewSignal(app, ""),
 		partial:       core.NewSignal(app, ""),
 		warn:          core.NewSignal(app, ""),
+		capsuleDone:   core.NewSignal(app, ""),
 		dictRev:       core.NewSignal(app, 0),
 		dictUI: core.NewSignalFunc(app, dictUIState{Filter: "all"}, func(a, b dictUIState) bool {
 			return a.Rev == b.Rev
@@ -228,11 +231,11 @@ func App(app *core.Scope) {
 	}, c.panelView)
 
 	c.capsule = desktop.OpenPanel(app, desktop.PanelOptions{
-		Width:       520,
-		Height:      76,
-		FitContent:  true,
-		Transparent: true,
-		NoActivate:  true,
+		Width:         pillWidth,
+		Height:        pillHeight,
+		Transparent:   true,
+		NoActivate:    true,
+		PointerEvents: core.WindowPointerNone,
 	}, c.capsuleView)
 	c.capsule.Hide()
 
@@ -269,39 +272,6 @@ func (c *Controller) trayView(cx *core.Scope) core.Node {
 				core.View{Class: "w-2 h-2 rounded-full bg-red-500"}),
 			showIf(func() bool { return c.phase.Get() == phaseProcessing },
 				core.View{Class: "w-2 h-2 rounded-full bg-blue-500"}),
-		},
-	}
-}
-
-func (c *Controller) capsuleView(cx *core.Scope) core.Node {
-	return core.View{
-		Class: "flex-row items-center gap-3 px-5 py-3 bg-neutral-900",
-		Style: core.Style{CornerRadius: 28},
-		Children: []core.Node{
-			showIf(func() bool { return c.phase.Get() == phaseRecording },
-				core.View{Class: "w-2.5 h-2.5 rounded-full bg-red-500"}),
-			showIf(func() bool { return c.phase.Get() == phaseProcessing },
-				core.Text{Class: "text-sm text-neutral-400", Content: "● ● ●"}),
-			core.Text{TestID: "capsule-text", Class: "flex-1 text-sm text-white",
-				ContentFunc: func() string {
-					live := c.partial.Get()
-					switch c.phase.Get() {
-					case phaseRecording:
-						if live != "" {
-							return live
-						}
-						return "正在聆听…"
-					case phaseProcessing:
-						if live != "" {
-							return live + " —— 正在整理"
-						}
-						return "正在本地识别…"
-					default:
-						return "就绪"
-					}
-				}},
-			showIf(func() bool { return c.phase.Get() != phaseIdle },
-				core.Text{Class: "text-xs text-neutral-400", Content: c.cfg.Hotkey + " 结束 · " + c.cfg.CancelHotkey + " 取消"}),
 		},
 	}
 }
@@ -391,6 +361,7 @@ func (c *Controller) Toggle() {
 func (c *Controller) startRecording() {
 	c.sessionID++
 	id := c.sessionID
+	c.clearCapsuleDone()
 	c.startedAt = time.Now()
 	c.processingAt = time.Time{}
 	c.stopCh = make(chan struct{})
@@ -458,6 +429,7 @@ func (c *Controller) Cancel() {
 	c.status.Set("就绪")
 	c.partial.Set("")
 	c.warn.Set("已取消")
+	c.clearCapsuleDone()
 	c.hideCapsule()
 }
 
@@ -770,7 +742,7 @@ func (c *Controller) runSession(id int64, stopCh, cancelCh <-chan struct{}, ctx 
 		c.phase.Set(phaseIdle)
 		c.activeCancel = nil
 		c.endCancelHotkey()
-		c.hideCapsule()
+		c.showCapsuleDone(res.Outcome)
 	})
 }
 
@@ -872,6 +844,7 @@ func (c *Controller) finishError(msg string) {
 	c.partial.Set("")
 	c.activeCancel = nil
 	c.endCancelHotkey()
+	c.clearCapsuleDone()
 	c.hideCapsule()
 }
 
