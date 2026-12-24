@@ -44,6 +44,9 @@ func (p Processor) Process(ctx context.Context, recognize Recognizer, frontPID i
 
 // ProcessText polishes raw text and inserts it.
 func (p Processor) ProcessText(ctx context.Context, raw string, frontPID int) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
 	raw = strings.TrimSpace(raw)
 	final := raw
 	res := Result{Raw: raw}
@@ -61,6 +64,9 @@ func (p Processor) ProcessText(ctx context.Context, raw string, frontPID int) (R
 		}
 	}
 	res.Final = final
+	if err := ctx.Err(); err != nil {
+		return res, err
+	}
 	if p.Paster != nil {
 		outcome, err := p.Paster(final, frontPID, p.RestoreDelay)
 		if err != nil {

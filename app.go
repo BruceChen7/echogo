@@ -76,11 +76,14 @@ type Controller struct {
 	partial *core.Signal[string]
 	warn    *core.Signal[string]
 
-	sessionID int64
-	stopCh    chan struct{}
-	frontPID  int
-	capsule   *desktop.Window
-	tray      *desktop.Tray
+	sessionID    int64
+	stopCh       chan struct{}
+	cancelCh     chan struct{}
+	activeCancel context.CancelFunc
+	cancelScope  *core.Scope
+	frontPID     int
+	capsule      *desktop.Window
+	tray         *desktop.Tray
 }
 
 func NewController(app *core.Scope) *Controller {
@@ -212,7 +215,7 @@ func (c *Controller) capsuleView(cx *core.Scope) core.Node {
 					}
 				}},
 			showIf(func() bool { return c.phase.Get() != phaseIdle },
-				core.Text{Class: "text-xs text-neutral-400", Content: c.cfg.Hotkey + " 结束"}),
+				core.Text{Class: "text-xs text-neutral-400", Content: c.cfg.Hotkey + " 结束 · " + c.cfg.CancelHotkey + " 取消"}),
 		},
 	}
 }
@@ -273,12 +276,13 @@ func (c *Controller) panelView(cx *core.Scope) core.Node {
 				showIf(func() bool { return c.phase.Get() == phaseRecording }, c.button("结束录音", "stop", c.Toggle)),
 				showIf(func() bool { return c.phase.Get() == phaseProcessing },
 					core.Text{Class: "text-sm text-neutral-500 dark:text-neutral-400", Content: "本地识别中…"}),
+				showIf(func() bool { return c.phase.Get() != phaseIdle }, c.button("取消", "cancel", c.Cancel)),
 				c.button("复制上次", "copy", c.copyLast),
 				c.button("打开配置", "open-config", c.openConfig),
 				c.button("辅助功能权限", "accessibility", c.guideAccessibility),
 			}},
 			core.Text{Class: "text-xs text-neutral-500 dark:text-neutral-400",
-				Content: "快捷键 " + c.cfg.Hotkey + "：按一次开始，再按一次结束并粘贴"},
+				Content: "快捷键 " + c.cfg.Hotkey + "：按一次开始，再按一次结束并粘贴 · " + c.cfg.CancelHotkey + " 取消"},
 		},
 	}
 }
@@ -329,12 +333,66 @@ func (c *Controller) startRecording() {
 	if desktop.CanReadFrontmostApp(c.app) {
 		c.frontPID = desktop.FrontmostApp(c.app).PID
 	}
+	c.cancelCh = make(chan struct{})
+	cancelCh := c.cancelCh
+	ctx, cancel := context.WithCancel(context.Background())
+	c.activeCancel = cancel
+	c.beginCancelHotkey()
 	c.phase.Set(phaseRecording)
 	c.status.Set("正在录音…再按一次快捷键结束")
 	c.partial.Set("")
 	c.warn.Set("")
 	c.showCapsule()
-	go c.runSession(id, stopCh)
+	go func() {
+		defer cancel()
+		c.runSession(id, stopCh, cancelCh, ctx)
+	}()
+}
+
+func (c *Controller) beginCancelHotkey() {
+	if c.cfg.CancelHotkey == "" || c.cancelScope != nil {
+		return
+	}
+	sc := c.app.Child()
+	sc.Run(func() {
+		desktop.RegisterHotKey(sc, c.cfg.CancelHotkey, c.Cancel)
+	})
+	c.cancelScope = sc
+}
+
+func (c *Controller) endCancelHotkey() {
+	sc := c.cancelScope
+	c.cancelScope = nil
+	if sc != nil {
+		c.post(func() { sc.Dispose() })
+	}
+}
+
+// Cancel aborts an active recording or processing without pasting anything.
+func (c *Controller) Cancel() {
+	if c.phase.Get() == phaseIdle {
+		return
+	}
+	c.sessionID++
+	if c.cancelCh != nil {
+		select {
+		case <-c.cancelCh:
+		default:
+			close(c.cancelCh)
+		}
+		c.cancelCh = nil
+	}
+	if c.activeCancel != nil {
+		c.activeCancel()
+		c.activeCancel = nil
+	}
+	c.stopCh = nil
+	c.endCancelHotkey()
+	c.phase.Set(phaseIdle)
+	c.status.Set("就绪")
+	c.partial.Set("")
+	c.warn.Set("已取消")
+	c.hideCapsule()
 }
 
 func (c *Controller) stopRecording() {
@@ -368,7 +426,7 @@ func (c *Controller) hideCapsule() {
 	}
 }
 
-func (c *Controller) runSession(id int64, stopCh <-chan struct{}) {
+func (c *Controller) runSession(id int64, stopCh, cancelCh <-chan struct{}, ctx context.Context) {
 	if err := c.authorize(); err != nil {
 		c.fail(id, "麦克风不可用："+micErrorText(err))
 		return
@@ -388,9 +446,6 @@ func (c *Controller) runSession(id int64, stopCh <-chan struct{}) {
 		_ = writer.Close()
 		_ = os.Remove(wavPath)
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 
 	type openResult struct {
 		live liveSession
@@ -465,6 +520,16 @@ func (c *Controller) runSession(id int64, stopCh <-chan struct{}) {
 		stream.Stop()
 	}
 	select {
+	case <-cancelCh:
+		stopCapture()
+		discardRecording()
+		go func() {
+			res := <-liveCh
+			if res.live != nil {
+				res.live.Close()
+			}
+		}()
+		return
 	case res := <-liveCh:
 		if res.err != nil {
 			stopCapture()
@@ -528,6 +593,20 @@ func (c *Controller) runSession(id int64, stopCh <-chan struct{}) {
 	case <-stopCh:
 		stream.Stop()
 	case <-stream.Ended():
+	case <-cancelCh:
+		stream.Stop()
+		close(done)
+		wavMu.Lock()
+		_ = writer.Close()
+		wavMu.Unlock()
+		discardRecording()
+		liveMu.Lock()
+		s := live
+		liveMu.Unlock()
+		if s != nil {
+			s.Close()
+		}
+		return
 	}
 	stream.Stop()
 	close(done)
@@ -568,12 +647,15 @@ func (c *Controller) runSession(id int64, stopCh <-chan struct{}) {
 		MinCharsToPolish: c.cfg.LLM.MinCharsToPolish,
 		RestoreDelay:     time.Duration(c.cfg.PasteRestoreDelayMs) * time.Millisecond,
 	}
-	res, err := proc.Process(context.Background(), func(ctx context.Context) (string, error) {
+	res, err := proc.Process(ctx, func(ctx context.Context) (string, error) {
 		return session.Finish(ctx)
 	}, c.frontPID)
 	session.Close()
 	if err != nil {
 		_ = os.Remove(wavPath)
+		if errors.Is(err, context.Canceled) {
+			return
+		}
 		c.fail(id, liveErrorText(err))
 		return
 	}
@@ -603,6 +685,8 @@ func (c *Controller) runSession(id int64, stopCh <-chan struct{}) {
 		c.warn.Set(warning)
 		c.status.Set(outcomeText(res.Outcome))
 		c.phase.Set(phaseIdle)
+		c.activeCancel = nil
+		c.endCancelHotkey()
 		c.hideCapsule()
 	})
 }
@@ -632,6 +716,8 @@ func (c *Controller) finishError(msg string) {
 	c.status.Set("就绪")
 	c.warn.Set(msg)
 	c.partial.Set("")
+	c.activeCancel = nil
+	c.endCancelHotkey()
 	c.hideCapsule()
 }
 

@@ -6,6 +6,7 @@
 - **词表注入 ASR**：`~/.config/echogo/vocab.txt` 的专词和纠错目标词作为 `final_prompt` / `prompt` 传给本地引擎（同 Echo 的上下文偏置），同时注入润色提示词
 - **润色**：OpenAI 兼容 `/chat/completions`（默认 OpenCode Go：`https://opencode.ai/inference/go/openai/v1`，模型 `deepseek-v4.1-flash`，Key 读 `OPENCODE_API_KEY`；请求自动带 `x-opencode-session` 路由头）
 - **粘贴**：purego 调 CGEvent 发送 ⌘V，保留原剪贴板（TransientType 标记），无辅助功能权限时退回复制
+- **取消**：录音/处理期间全局 `Esc`（`cancelHotkey`）或面板「取消」按钮，丢弃本次录音、不粘贴也不写历史
 - **UI**：菜单栏托盘 + 下拉菜单 + 面板 + 录音胶囊浮窗（`NoActivate` 不抢焦点）
 
 ## 依赖
@@ -22,6 +23,7 @@
   "llm": { "enabled": true, "baseUrl": "https://opencode.ai/inference/go/openai/v1", "model": "deepseek-v4.1-flash", "apiKeyEnv": "OPENCODE_API_KEY", "disableThinking": true },
   "inputDevice": "",
   "hotkey": "alt+space",
+  "cancelHotkey": "escape",
   "vocabPath": "~/.config/echogo/vocab.txt"
 }
 ```

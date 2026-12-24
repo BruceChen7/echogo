@@ -31,6 +31,7 @@ type Config struct {
 	LLM                    LLMConfig `json:"llm"`
 	InputDevice            string    `json:"inputDevice"`
 	Hotkey                 string    `json:"hotkey"`
+	CancelHotkey           string    `json:"cancelHotkey"`
 	VocabPath              string    `json:"vocabPath"`
 	PasteRestoreDelayMs    int       `json:"pasteRestoreDelayMs"`
 	SilenceAutoStopSeconds int       `json:"silenceAutoStopSeconds"`
@@ -54,6 +55,7 @@ func Default() Config {
 			MinCharsToPolish: 4,
 		},
 		Hotkey:                 "alt+space",
+		CancelHotkey:           "escape",
 		VocabPath:              filepath.Join(home, ".config", "echogo", "vocab.txt"),
 		PasteRestoreDelayMs:    150,
 		SilenceAutoStopSeconds: 60,
@@ -130,6 +132,9 @@ func (c *Config) Normalize(home string) {
 	}
 	if c.Hotkey == "" {
 		c.Hotkey = "alt+space"
+	}
+	if c.CancelHotkey == "" {
+		c.CancelHotkey = "escape"
 	}
 	if c.VocabPath == "" && home != "" {
 		c.VocabPath = filepath.Join(home, ".config", "echogo", "vocab.txt")

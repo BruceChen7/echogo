@@ -266,3 +266,61 @@ func TestTrayClickOpensPanel(t *testing.T) {
 		t.Fatal("tray icon disappeared after opening the panel")
 	}
 }
+
+func TestCancelRecordingDiscardsWithoutPaste(t *testing.T) {
+	dir := t.TempDir()
+	cfg := testConfig(t, dir)
+	var (
+		capture *fakeCapture
+		live    *fakeLive
+		pasted  string
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		ctl := newController(cx, cfg)
+		ctl.authorize = func() error { return nil }
+		capture = &fakeCapture{ended: make(chan struct{})}
+		ctl.capture = func(_ int, samples func([]int16)) (captureStream, error) {
+			capture.mu.Lock()
+			capture.samples = samples
+			capture.mu.Unlock()
+			return capture, nil
+		}
+		live = newFakeLive("不应该被粘贴")
+		ctl.openLive = func(context.Context, omni.StreamOptions) (liveSession, error) { return live, nil }
+		ctl.pasteFn = func(text string, pid int, delay time.Duration) (paste.Outcome, error) {
+			pasted = text
+			return paste.Pasted, nil
+		}
+		return ctl.panelView(cx)
+	})
+	app.Press("id:start")
+	app.WaitUntil(2*time.Second, func() bool {
+		capture.mu.Lock()
+		defer capture.mu.Unlock()
+		return capture.samples != nil
+	})
+	capture.push(make([]int16, 6000))
+	app.Press("cancel")
+	app.WaitUntil(2*time.Second, func() bool {
+		return app.Find("id:phase").Text == "空闲"
+	})
+	if got := app.Find("id:warn").Text; got != "已取消" {
+		t.Errorf("warn = %q", got)
+	}
+	if pasted != "" {
+		t.Errorf("pasted %q after cancel", pasted)
+	}
+	app.WaitUntil(2*time.Second, func() bool {
+		live.mu.Lock()
+		defer live.mu.Unlock()
+		return live.closed
+	})
+	if _, err := os.Stat(filepath.Join(dir, "recordings")); err == nil {
+		if entries, _ := os.ReadDir(filepath.Join(dir, "recordings")); len(entries) != 0 {
+			t.Errorf("recording left behind: %v", entries)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "history", "entries.jsonl")); err == nil && len(data) > 0 {
+		t.Errorf("history written after cancel: %s", data)
+	}
+}
