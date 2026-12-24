@@ -35,6 +35,7 @@ API Key 解析顺序：`llm.apiKey`（配置文件）→ 进程环境变量（�
 ```sh
 make deps        # mise install 装 go / nsgo
 make runtime     # 安装 MLX 运行时到 ~/Library/Application Support/EchoGo/runtime/bin
+make cert        # 首次生成并信任本地自签名签名证书 EchoGo Dev（避免每次重装都要重授辅助功能/麦克风）
 make check       # nsgo vet
 make test        # headless 单测
 make real-test   # 真机跑一次 Qwen3-ASR 实时会话（REAL_WAV=...）
@@ -44,3 +45,8 @@ make run         # 打开 /Applications/EchoGo.app
 make restart     # deploy + run
 make clean       # 清掉 dist 与 .nsgo
 ```
+
+
+## 签名与权限
+
+nsgo.yaml 的 `sign.identity` 固定用本地自签名证书 `EchoGo Dev`（`make cert` 幂等创建）。这样每次 `make deploy` 重建的 app 都有相同的 designated requirement，macOS 的辅助功能/麦克风授权不会因为 ad-hoc 签名变化而失效。首次使用这套签名构建时需要重新授权一次，之后 `make deploy` 覆盖安装无需再授权。

@@ -7,7 +7,9 @@ REAL_WAV ?= /tmp/say.wav
 RUNTIME_DIR := $(HOME)/Library/Application Support/EchoGo/runtime/bin
 VOXT_OMNI ?= /Applications/Voxt.app/Contents/Resources/omni/bin
 
-.PHONY: deps runtime check test real-test build deploy run restart clean
+CERT_NAME := EchoGo Dev
+
+.PHONY: deps runtime cert check test real-test build deploy run restart clean
 
 deps:
 	mise install
@@ -22,6 +24,21 @@ runtime:
 		echo "installed MLX runtime to $(RUNTIME_DIR)"; \
 	fi
 
+cert:
+	@if security find-identity -v -p codesigning | grep -q "$(CERT_NAME)"; then \
+		echo "signing identity ok: $(CERT_NAME)"; \
+	else \
+		TMP=$$(mktemp -d); \
+		openssl req -x509 -newkey rsa:2048 -nodes -keyout "$$TMP/key.pem" -out "$$TMP/cert.pem" -days 3650 \
+			-subj "/CN=$(CERT_NAME)" -addext "basicConstraints=critical,CA:FALSE" \
+			-addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning" 2>/dev/null; \
+		openssl pkcs12 -export -legacy -out "$$TMP/cert.p12" -inkey "$$TMP/key.pem" -in "$$TMP/cert.pem" -passout pass:echogo -name "$(CERT_NAME)" 2>/dev/null; \
+		security import "$$TMP/cert.p12" -k "$$HOME/Library/Keychains/login.keychain-db" -P echogo -A; \
+		security add-trusted-cert -r trustRoot -p codeSign -k "$$HOME/Library/Keychains/login.keychain-db" "$$TMP/cert.pem"; \
+		rm -rf "$$TMP"; \
+		security find-identity -v -p codesigning | grep "$(CERT_NAME)"; \
+	fi
+
 check:
 	go tool nsgo check
 
@@ -34,7 +51,7 @@ real-test:
 build:
 	go tool nsgo build -target macos_arm64
 
-deploy: runtime build
+deploy: runtime cert build
 	pkill -x echogo 2>/dev/null || true
 	pkill -x EchoGo 2>/dev/null || true
 	rm -rf "$(INSTALL_APP)"

@@ -11,6 +11,9 @@ build:
   open: false
   targets: [macos_arm64]
 
+sign:
+  identity: "EchoGo Dev"
+
 apple:
   info:
     LSApplicationCategoryType: public.app-category.productivity
