@@ -1,3 +1,3 @@
 [tools]
 go = "1.27.5"
-"github:nsgo-dev/nsgo" = "0.6.0"
+"github:nsgo-dev/nsgo" = "0.7.0"
