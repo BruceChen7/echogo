@@ -1,0 +1,74 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestLoadCreatesDefaultFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ECHOGO_CONFIG_DIR", dir)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ASR.Provider != "omni" || cfg.LLM.Model != "deepseek-flash" || cfg.Hotkey != "alt+space" {
+		t.Fatalf("defaults not applied: %+v", cfg)
+	}
+	info, err := os.Stat(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("config.json mode = %o, want 600", perm)
+	}
+}
+
+func TestLoadPartialOverrides(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ECHOGO_CONFIG_DIR", dir)
+	raw := `{"llm":{"enabled":false,"model":"other"},"asr":{"language":"en"},"hotkey":"alt+e"}`
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.LLM.Enabled || cfg.LLM.Model != "other" {
+		t.Errorf("llm override lost: %+v", cfg.LLM)
+	}
+	if cfg.LLM.BaseURL != "https://api.deepseek.com" {
+		t.Errorf("baseUrl default lost: %q", cfg.LLM.BaseURL)
+	}
+	if cfg.ASR.Language != "en" || cfg.ASR.Provider != "omni" {
+		t.Errorf("asr merge wrong: %+v", cfg.ASR)
+	}
+	if cfg.Hotkey != "alt+e" {
+		t.Errorf("hotkey = %q", cfg.Hotkey)
+	}
+}
+
+func TestLoadReportsMalformedJSON(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ECHOGO_CONFIG_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "unexpected end") {
+		t.Fatalf("err = %v, want JSON syntax error", err)
+	}
+}
+
+func TestResolvedLLMKeyPrefersConfigThenEnv(t *testing.T) {
+	cfg := Default()
+	if got := cfg.ResolvedLLMKey(map[string]string{"DEEPSEEK_API_KEY": " env-key "}); got != "env-key" {
+		t.Errorf("env key = %q", got)
+	}
+	cfg.LLM.APIKey = " file-key "
+	if got := cfg.ResolvedLLMKey(map[string]string{"DEEPSEEK_API_KEY": "env-key"}); got != "file-key" {
+		t.Errorf("config key = %q", got)
+	}
+}

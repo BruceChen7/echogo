@@ -1,0 +1,17 @@
+name: EchoGo
+id: dev.mingchen.echogo
+version: 0.1.0
+
+dev:
+  target: native
+  hot_reload: true
+
+build:
+  output: dist
+  open: false
+  targets: [macos_arm64]
+
+apple:
+  info:
+    LSApplicationCategoryType: public.app-category.productivity
+    NSMicrophoneUsageDescription: EchoGo 使用麦克风录制您的语音，在本机完成语音识别。

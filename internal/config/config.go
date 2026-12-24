@@ -1,0 +1,154 @@
+package config
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type ASRConfig struct {
+	Provider   string `json:"provider"`
+	RuntimeDir string `json:"runtimeDir"`
+	ServerPath string `json:"serverPath"`
+	ModelDir   string `json:"modelDir"`
+	Language   string `json:"language"`
+}
+
+type LLMConfig struct {
+	Enabled          bool   `json:"enabled"`
+	BaseURL          string `json:"baseUrl"`
+	Model            string `json:"model"`
+	APIKey           string `json:"apiKey"`
+	APIKeyEnv        string `json:"apiKeyEnv"`
+	TimeoutSeconds   int    `json:"timeoutSeconds"`
+	MinCharsToPolish int    `json:"minCharsToPolish"`
+}
+
+type Config struct {
+	ASR                    ASRConfig `json:"asr"`
+	LLM                    LLMConfig `json:"llm"`
+	InputDevice            string    `json:"inputDevice"`
+	Hotkey                 string    `json:"hotkey"`
+	VocabPath              string    `json:"vocabPath"`
+	PasteRestoreDelayMs    int       `json:"pasteRestoreDelayMs"`
+	SilenceAutoStopSeconds int       `json:"silenceAutoStopSeconds"`
+}
+
+func Default() Config {
+	home, _ := os.UserHomeDir()
+	return Config{
+		ASR: ASRConfig{
+			Provider: "omni",
+			Language: "zh",
+		},
+		LLM: LLMConfig{
+			Enabled:          true,
+			BaseURL:          "https://api.deepseek.com",
+			Model:            "deepseek-flash",
+			APIKey:           "",
+			APIKeyEnv:        "DEEPSEEK_API_KEY",
+			TimeoutSeconds:   120,
+			MinCharsToPolish: 4,
+		},
+		Hotkey:                 "alt+space",
+		VocabPath:              filepath.Join(home, ".config", "echogo", "vocab.txt"),
+		PasteRestoreDelayMs:    150,
+		SilenceAutoStopSeconds: 60,
+	}
+}
+
+func Dir() string {
+	if dir := strings.TrimSpace(os.Getenv("ECHOGO_CONFIG_DIR")); dir != "" {
+		return dir
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ".echogo"
+	}
+	return filepath.Join(home, ".config", "echogo")
+}
+
+func Path() string { return filepath.Join(Dir(), "config.json") }
+
+func HistoryPath() string { return filepath.Join(Dir(), "history", "entries.jsonl") }
+
+// Load reads config.json over the defaults, creating the file on first run.
+func Load() (Config, error) {
+	cfg := Default()
+	dir := Dir()
+	path := Path()
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return cfg, err
+		}
+		raw, err := json.MarshalIndent(cfg, "", "  ")
+		if err != nil {
+			return cfg, err
+		}
+		if err := os.WriteFile(path, append(raw, '\n'), 0o600); err != nil {
+			return cfg, err
+		}
+		return cfg, nil
+	}
+	if err != nil {
+		return cfg, err
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return Default(), err
+	}
+	cfg.Normalize(homeDir())
+	return cfg, nil
+}
+
+func homeDir() string {
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+func (c *Config) Normalize(home string) {
+	if c.ASR.Provider == "" {
+		c.ASR.Provider = "omni"
+	}
+	if c.LLM.BaseURL == "" {
+		c.LLM.BaseURL = "https://api.deepseek.com"
+	}
+	if c.LLM.Model == "" {
+		c.LLM.Model = "deepseek-flash"
+	}
+	if c.LLM.APIKeyEnv == "" {
+		c.LLM.APIKeyEnv = "DEEPSEEK_API_KEY"
+	}
+	if c.LLM.TimeoutSeconds <= 0 {
+		c.LLM.TimeoutSeconds = 120
+	}
+	if c.LLM.MinCharsToPolish <= 0 {
+		c.LLM.MinCharsToPolish = 4
+	}
+	if c.Hotkey == "" {
+		c.Hotkey = "alt+space"
+	}
+	if c.VocabPath == "" && home != "" {
+		c.VocabPath = filepath.Join(home, ".config", "echogo", "vocab.txt")
+	}
+	if c.PasteRestoreDelayMs < 80 {
+		c.PasteRestoreDelayMs = 80
+	}
+	if c.SilenceAutoStopSeconds < 0 {
+		c.SilenceAutoStopSeconds = 0
+	}
+}
+
+func (c Config) ResolvedLLMKey(env map[string]string) string {
+	if key := strings.TrimSpace(c.LLM.APIKey); key != "" {
+		return key
+	}
+	if c.LLM.APIKeyEnv == "" {
+		return ""
+	}
+	if env == nil {
+		return strings.TrimSpace(os.Getenv(c.LLM.APIKeyEnv))
+	}
+	return strings.TrimSpace(env[c.LLM.APIKeyEnv])
+}

@@ -1,0 +1,44 @@
+# EchoGo
+
+本地语音输入（macOS），参考 [robbin/echo](https://github.com/robbin/echo) 的功能与交互，用 [NSGo](https://github.com/nsgo-dev/nsgo) 重写。
+
+- **识别**：自己拉起 `qwen3_asr_server`（SGLang-Omni 原生 MLX 运行时，Qwen3-ASR 1.7B 8bit，运行时装在 `~/Library/Application Support/EchoGo/runtime/bin`，不依赖 Voxt.app），走 `/v1/realtime` 流式预览（录音中逐字上屏），停录走 `transcription.done`，失败回退 `/v1/audio/transcriptions`
+- **词表注入 ASR**：`~/.config/echogo/vocab.txt` 的专词和纠错目标词作为 `final_prompt` / `prompt` 传给本地引擎（同 Echo 的上下文偏置），同时注入润色提示词
+- **润色**：OpenAI 兼容 `/chat/completions`（默认 DeepSeek，`deepseek-flash`）
+- **粘贴**：purego 调 CGEvent 发送 ⌘V，保留原剪贴板（TransientType 标记），无辅助功能权限时退回复制
+- **UI**：菜单栏托盘 + 下拉菜单 + 面板 + 录音胶囊浮窗（`NoActivate` 不抢焦点）
+
+## 依赖
+
+- macOS 14+（Apple silicon），Go 1.27.5（mise）
+- `make runtime` 安装 MLX 运行时（`qwen3_asr_server` + `libmlx.dylib` + `mlx.metallib` 等）到 `~/Library/Application Support/EchoGo/runtime/bin`；默认从已安装的 Voxt.app 拷贝一次，也可用 `VOXT_OMNI=<bin目录>` 指定来源。运行期不再依赖 Voxt.app
+- Qwen3-ASR 1.7B (8bit) 模型快照放在 `~/Library/Application Support/EchoGo/models/` 或 `~/Library/Application Support/SGLang Omni/models/` 下的 `models--mlx-community--Qwen3-ASR-1.7B-8bit/snapshots/<rev>`
+
+## 配置 `~/.config/echogo/config.json`
+
+```json
+{
+  "asr": { "provider": "omni", "language": "zh" },
+  "llm": { "enabled": true, "baseUrl": "https://api.deepseek.com", "model": "deepseek-flash", "apiKeyEnv": "DEEPSEEK_API_KEY" },
+  "inputDevice": "",
+  "hotkey": "alt+space",
+  "vocabPath": "~/.config/echogo/vocab.txt"
+}
+```
+
+首次运行自动生成默认配置。运行时默认找 `~/Library/Application Support/EchoGo/runtime/bin/qwen3_asr_server`，模型默认找上述模型目录；可用 `asr.runtimeDir` / `asr.serverPath` / `asr.modelDir` 覆盖。
+
+## Makefile 命令
+
+```sh
+make deps        # mise install 装 go / nsgo
+make runtime     # 安装 MLX 运行时到 ~/Library/Application Support/EchoGo/runtime/bin
+make check       # nsgo vet
+make test        # headless 单测
+make real-test   # 真机跑一次 Qwen3-ASR 实时会话（REAL_WAV=...）
+make build       # 打包 dist/EchoGo-0.1.0-macos_arm64/EchoGo.app
+make deploy      # 编译并安装到 /Applications/EchoGo.app（注册 LaunchServices，Raycast 可搜）
+make run         # 打开 /Applications/EchoGo.app
+make restart     # deploy + run
+make clean       # 清掉 dist 与 .nsgo
+```
