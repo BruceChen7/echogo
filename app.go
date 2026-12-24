@@ -179,6 +179,9 @@ func newController(app *core.Scope, cfg config.Config) *Controller {
 	c.capture = func(rate int, samples func([]int16)) (captureStream, error) {
 		return microphone.CaptureFrom(c.currentInputDevice(), rate, samples)
 	}
+	c.openLive = func(ctx context.Context, opts omni.StreamOptions) (liveSession, error) {
+		return rt.Open(ctx, opts)
+	}
 	c.probeReadiness = c.defaultReadiness
 	c.copyFn = paste.Copy
 	c.pickImport = c.defaultPickImport

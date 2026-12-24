@@ -445,3 +445,21 @@ func TestDictionaryHotReloadAffectsNextPrompt(t *testing.T) {
 		t.Errorf("prompt = %q", prompt)
 	}
 }
+
+func TestNewControllerWiresLiveSessionOpener(t *testing.T) {
+	dir := t.TempDir()
+	cfg := testConfig(t, dir)
+	cfg.ASR.ServerPath = filepath.Join(dir, "missing-server")
+	cfg.ASR.ModelDir = dir
+	var ctl *Controller
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		ctl = newController(cx, cfg)
+		return ctl.panelView(cx)
+	})
+	if ctl.openLive == nil || ctl.capture == nil || ctl.authorize == nil || ctl.pasteFn == nil {
+		t.Fatalf("controller hooks not wired: openLive=%v capture=%v authorize=%v paste=%v", ctl.openLive != nil, ctl.capture != nil, ctl.authorize != nil, ctl.pasteFn != nil)
+	}
+	if _, err := ctl.openLive(context.Background(), omni.StreamOptions{}); err == nil {
+		t.Fatal("openLive without runtime should fail, not panic")
+	}
+}
