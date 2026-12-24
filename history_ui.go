@@ -59,9 +59,14 @@ func (c *Controller) historySidebar() core.Node {
 				core.Text{Class: "text-xs text-neutral-500", Content: "最近记录"},
 			}},
 			base.Input{
-				TestID:      "hist-search",
-				Value:       func() string { return c.histQuery.Get() },
-				OnChange:    func(s string) { c.histQuery.Set(s) },
+				TestID: "hist-search",
+				Value:  func() string { return c.histQuery.Get() },
+				OnChange: func(s string) {
+					c.histQuery.Set(s)
+					if c.histUI.Get().Limit != 0 {
+						c.setHistUI(func(u *historyUIState) { u.Limit = 0 })
+					}
+				},
 				Placeholder: "搜索原文或最终文本",
 				Class:       "h-8 px-2 rounded-md text-sm bg-neutral-100 dark:bg-neutral-800",
 			},
@@ -74,12 +79,15 @@ func (c *Controller) historyList() core.Node {
 	_ = c.histRev.Get()
 	uiState := c.histUI.Get()
 	q := c.histQuery.Get()
-	entries := c.historyEntries()
-	rows := []core.Node{}
-	for _, e := range entries {
-		if !matchesHistoryQuery(e, q) {
-			continue
+	matches := []history.Entry{}
+	for _, e := range c.historyEntries() {
+		if matchesHistoryQuery(e, q) {
+			matches = append(matches, e)
 		}
+	}
+	shown := min(len(matches), historyPageSize+uiState.Limit)
+	rows := []core.Node{}
+	for _, e := range matches[:shown] {
 		entry := e
 		selected := uiState.SelectedID == e.ID
 		class := "w-full px-2 py-1.5 rounded-lg flex-col gap-1 text-left "
@@ -104,10 +112,21 @@ func (c *Controller) historyList() core.Node {
 			},
 		})
 	}
-	if len(rows) == 0 {
+	if len(matches) == 0 {
 		rows = append(rows, core.View{Class: "p-4 items-center", Children: []core.Node{
 			core.Text{Class: "text-xs text-neutral-500", Content: "还没有历史记录"},
 		}})
+	} else if shown < len(matches) {
+		rows = append(rows, base.Button{
+			TestID: "hist-more",
+			Class:  "w-full px-2 py-1.5 rounded-lg items-center text-xs text-neutral-500 bg-neutral-100 dark:bg-neutral-800 active:bg-neutral-200 dark:active:bg-neutral-700",
+			OnPress: func(core.PressEvent) {
+				c.setHistUI(func(u *historyUIState) { u.Limit += historyPageSize })
+			},
+			Children: []core.Node{
+				core.Text{Class: "text-xs text-neutral-500", Content: fmt.Sprintf("显示更多（还有 %d 条）", len(matches)-shown)},
+			},
+		})
 	}
 	return core.View{Class: "flex-1 min-h-0 overflow-y-auto gap-1", Children: rows}
 }

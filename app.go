@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -76,6 +77,7 @@ type Controller struct {
 	histDraft      *core.Signal[string]
 	histSelection  *core.Signal[string]
 	histRev        *core.Signal[int]
+	dictWindow     *desktop.Window
 	histWindow     *desktop.Window
 	copyFn         func(string) error
 	accessTrusted  func() bool
@@ -216,7 +218,12 @@ func newController(app *core.Scope, cfg config.Config) *Controller {
 	return c
 }
 
-func main() { nsgo.Run(App, nsgo.HideDock()) }
+func main() {
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(50)
+	}
+	nsgo.Run(App, nsgo.HideDock())
+}
 
 // App opens the tray icon, the panel under it, the recording capsule and the global shortcut.
 func App(app *core.Scope) {
