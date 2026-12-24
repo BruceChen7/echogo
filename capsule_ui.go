@@ -76,6 +76,10 @@ func pillKeyName(name string) string {
 	return strings.ToUpper(string(r[0])) + string(r[1:])
 }
 
+func capsuleSpeech(partial string) string {
+	return strings.TrimSpace(partial)
+}
+
 func tailForPill(s string, budget float32) string {
 	rs := []rune(strings.TrimSpace(s))
 	used := float32(0)
@@ -112,29 +116,55 @@ func capsuleDoneLabel(o paste.Outcome) string {
 	}
 }
 
-func (c *Controller) clearCapsuleDone() {
-	c.capsuleDoneSeq++
-	if c.capsuleDone != nil {
-		c.capsuleDone.Set("")
+type capsuleKind uint8
+
+const (
+	capsuleHidden capsuleKind = iota
+	capsuleRecording
+	capsuleProcessing
+	capsuleDone
+)
+
+type capsuleState struct {
+	kind capsuleKind
+	text string
+}
+
+func (s capsuleState) visible() bool { return s.kind != capsuleHidden }
+
+func (c *Controller) setCapsuleState(next capsuleState) {
+	prev := c.capsuleState.Get()
+	if prev == next {
+		return
+	}
+	c.stopCapsuleTimer()
+	c.capsuleState.Set(next)
+	if prev.visible() == next.visible() {
+		return
+	}
+	if next.visible() {
+		c.showCapsule()
+	} else {
+		c.hideCapsule()
+	}
+}
+
+func (c *Controller) stopCapsuleTimer() {
+	if c.capsuleTimerStop != nil {
+		c.capsuleTimerStop()
+		c.capsuleTimerStop = nil
 	}
 }
 
 func (c *Controller) showCapsuleDone(outcome paste.Outcome) {
-	if c.capsuleDone == nil {
-		c.hideCapsule()
-		return
-	}
-	c.capsuleDoneSeq++
-	seq := c.capsuleDoneSeq
-	c.capsuleDone.Set(capsuleDoneLabel(outcome))
-	c.app.AfterFunc(capsuleDoneLinger, func() {
-		if c.capsuleDoneSeq != seq {
+	c.stopCapsuleTimer()
+	c.setCapsuleState(capsuleState{kind: capsuleDone, text: capsuleDoneLabel(outcome)})
+	c.capsuleTimerStop = c.app.AfterFunc(capsuleDoneLinger, func() {
+		c.capsuleTimerStop = nil
+		if c.capsuleState.Get().kind != capsuleDone {
 			return
 		}
-		c.capsuleDone.Set("")
-		if c.phase.Get() == phaseIdle {
-			c.hideCapsule()
-		}
+		c.setCapsuleState(capsuleState{})
 	})
 }
 
@@ -148,11 +178,12 @@ func (c *Controller) capsuleView(cx *core.Scope) core.Node {
 			Height:         core.Pt(pillHeight),
 		},
 		Children: []core.Node{
-			core.Show{When: func() bool { return c.capsuleDone.Get() != "" }, Then: func(*core.Scope) core.Node {
+			core.Show{When: func() bool { return c.capsuleState.Get().kind == capsuleDone }, Then: func(*core.Scope) core.Node {
 				return c.capsuleDonePill()
 			}},
 			core.Show{When: func() bool {
-				return c.capsuleDone.Get() == "" && c.phase.Get() != phaseIdle
+				kind := c.capsuleState.Get().kind
+				return kind == capsuleRecording || kind == capsuleProcessing
 			}, Then: func(*core.Scope) core.Node { return c.capsuleDarkPill() }},
 		},
 	}
@@ -189,15 +220,15 @@ func (c *Controller) capsuleDonePill() core.Node {
 				Style: core.Style{
 					FontSize: 14, LineHeight: 20, FontWeight: core.FontWeightMedium, Color: core.RGB(0x18181b),
 				},
-				ContentFunc: func() string { return c.capsuleDone.Get() },
+				ContentFunc: func() string { return c.capsuleState.Get().text },
 			},
 		},
 	}
 }
 
 func (c *Controller) capsuleDarkPill() core.Node {
-	recording := func() bool { return c.phase.Get() == phaseRecording }
-	processing := func() bool { return c.phase.Get() == phaseProcessing }
+	recording := func() bool { return c.capsuleState.Get().kind == capsuleRecording }
+	processing := func() bool { return c.capsuleState.Get().kind == capsuleProcessing }
 	hotkey := formatPillKey(c.cfg.Hotkey)
 	cancelKey := formatPillKey(c.cfg.CancelHotkey)
 	children := []core.Node{
@@ -310,7 +341,7 @@ func (c *Controller) capsuleWaveform() core.Node {
 			st := core.Style{
 				Direction: core.Row, AlignItems: core.AlignCenter, Gap: 2.5, Height: core.Pt(24),
 			}
-			if c.phase.Get() == phaseRecording && c.partial.Get() == "" {
+			if c.capsuleState.Get().kind == capsuleRecording && capsuleSpeech(c.partial.Get()) == "" {
 				st.Opacity = core.Alpha(0.42)
 			}
 			return st
@@ -361,7 +392,7 @@ func (c *Controller) capsuleSay(budget float32) core.Node {
 				FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0),
 				Height: core.Pt(20), Margin: core.Edges{Right: 10}, Overflow: core.Hidden,
 			}
-			if c.phase.Get() == phaseRecording && c.partial.Get() != "" {
+			if c.capsuleState.Get().kind == capsuleRecording && capsuleSpeech(c.partial.Get()) != "" {
 				mask := pillFadeMask()
 				st.Mask = &mask
 			}
@@ -376,20 +407,20 @@ func (c *Controller) capsuleSay(budget float32) core.Node {
 						FlexGrow: 1, FontSize: 14, LineHeight: 20,
 						FontWeight: core.FontWeightMedium, Color: core.RGB(0xfafafa),
 					}
-					if c.phase.Get() == phaseRecording && c.partial.Get() == "" {
+					if c.capsuleState.Get().kind == capsuleRecording && capsuleSpeech(c.partial.Get()) == "" {
 						st.FontWeight = core.FontWeightNormal
 						st.Color = core.RGB(0xa1a1aa)
 					}
 					return st
 				},
 				ContentFunc: func() string {
-					switch c.phase.Get() {
-					case phaseRecording:
-						if live := c.partial.Get(); strings.TrimSpace(live) != "" {
+					switch c.capsuleState.Get().kind {
+					case capsuleRecording:
+						if live := capsuleSpeech(c.partial.Get()); live != "" {
 							return tailForPill(live, budget)
 						}
 						return "正在聆听…"
-					case phaseProcessing:
+					case capsuleProcessing:
 						return "正在本地识别…"
 					default:
 						return ""

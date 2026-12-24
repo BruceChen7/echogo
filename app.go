@@ -98,22 +98,22 @@ type Controller struct {
 	runtime        *omni.Runtime
 	recordingFn    func() string
 
-	phase       *core.Signal[string]
-	status      *core.Signal[string]
-	last        *core.Signal[string]
-	partial     *core.Signal[string]
-	warn        *core.Signal[string]
-	capsuleDone *core.Signal[string]
+	phase        *core.Signal[string]
+	status       *core.Signal[string]
+	last         *core.Signal[string]
+	partial      *core.Signal[string]
+	warn         *core.Signal[string]
+	capsuleState *core.Signal[capsuleState]
 
-	sessionID      int64
-	capsuleDoneSeq uint64
-	stopCh         chan struct{}
-	cancelCh       chan struct{}
-	activeCancel   context.CancelFunc
-	cancelScope    *core.Scope
-	frontPID       int
-	capsule        *desktop.Window
-	tray           *desktop.Tray
+	sessionID        int64
+	capsuleTimerStop func() bool
+	stopCh           chan struct{}
+	cancelCh         chan struct{}
+	activeCancel     context.CancelFunc
+	cancelScope      *core.Scope
+	frontPID         int
+	capsule          *desktop.Window
+	tray             *desktop.Tray
 }
 
 func NewController(app *core.Scope) *Controller {
@@ -147,7 +147,7 @@ func newController(app *core.Scope, cfg config.Config) *Controller {
 		last:          core.NewSignal(app, ""),
 		partial:       core.NewSignal(app, ""),
 		warn:          core.NewSignal(app, ""),
-		capsuleDone:   core.NewSignal(app, ""),
+		capsuleState:  core.NewSignal(app, capsuleState{}),
 		dictRev:       core.NewSignal(app, 0),
 		dictUI: core.NewSignalFunc(app, dictUIState{Filter: "all"}, func(a, b dictUIState) bool {
 			return a.Rev == b.Rev
@@ -361,7 +361,6 @@ func (c *Controller) Toggle() {
 func (c *Controller) startRecording() {
 	c.sessionID++
 	id := c.sessionID
-	c.clearCapsuleDone()
 	c.startedAt = time.Now()
 	c.processingAt = time.Time{}
 	c.stopCh = make(chan struct{})
@@ -379,7 +378,7 @@ func (c *Controller) startRecording() {
 	c.status.Set("正在录音…再按一次快捷键结束")
 	c.partial.Set("")
 	c.warn.Set("")
-	c.showCapsule()
+	c.setCapsuleState(capsuleState{kind: capsuleRecording})
 	go func() {
 		defer cancel()
 		c.runSession(id, stopCh, cancelCh, ctx)
@@ -429,8 +428,7 @@ func (c *Controller) Cancel() {
 	c.status.Set("就绪")
 	c.partial.Set("")
 	c.warn.Set("已取消")
-	c.clearCapsuleDone()
-	c.hideCapsule()
+	c.setCapsuleState(capsuleState{})
 }
 
 func (c *Controller) stopRecording() {
@@ -440,6 +438,7 @@ func (c *Controller) stopRecording() {
 	c.processingAt = time.Now()
 	c.phase.Set(phaseProcessing)
 	c.status.Set("正在识别…")
+	c.setCapsuleState(capsuleState{kind: capsuleProcessing})
 	if c.stopCh != nil {
 		close(c.stopCh)
 		c.stopCh = nil
@@ -678,6 +677,7 @@ func (c *Controller) runSession(id int64, stopCh, cancelCh <-chan struct{}, ctx 
 		}
 		c.phase.Set(phaseProcessing)
 		c.status.Set("正在整理…")
+		c.setCapsuleState(capsuleState{kind: capsuleProcessing})
 	})
 
 	proc := pipeline.Processor{
@@ -844,8 +844,7 @@ func (c *Controller) finishError(msg string) {
 	c.partial.Set("")
 	c.activeCancel = nil
 	c.endCancelHotkey()
-	c.clearCapsuleDone()
-	c.hideCapsule()
+	c.setCapsuleState(capsuleState{})
 }
 
 func (c *Controller) copyLast() {

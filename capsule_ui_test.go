@@ -63,6 +63,15 @@ func TestPillTextBudget(t *testing.T) {
 	}
 }
 
+func TestCapsuleSpeechTrimsWhitespace(t *testing.T) {
+	if got := capsuleSpeech(" \n\t "); got != "" {
+		t.Errorf("whitespace speech = %q", got)
+	}
+	if got := capsuleSpeech("  今天试一下  "); got != "今天试一下" {
+		t.Errorf("speech = %q", got)
+	}
+}
+
 func TestCapsuleDoneLabel(t *testing.T) {
 	cases := map[paste.Outcome]string{
 		paste.Pasted:                   "已粘贴到前台应用",
@@ -74,6 +83,33 @@ func TestCapsuleDoneLabel(t *testing.T) {
 		if got := capsuleDoneLabel(o); got != want {
 			t.Errorf("capsuleDoneLabel(%q) = %q, want %q", o, got, want)
 		}
+	}
+}
+
+func TestCapsuleDoneTimerCancelledOnNewState(t *testing.T) {
+	dir := t.TempDir()
+	cfg := testConfig(t, dir)
+	var ctl *Controller
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		ctl = newController(cx, cfg)
+		return ctl.capsuleView(cx)
+	})
+
+	app.Post(func() { ctl.setCapsuleState(capsuleState{kind: capsuleRecording}) })
+	app.WaitFor("id:capsule", 2*time.Second)
+	app.Post(func() { ctl.showCapsuleDone(paste.Pasted) })
+	app.WaitFor("id:capsule-done", 2*time.Second)
+	app.WaitUntil(2*time.Second, func() bool {
+		return app.Find("id:capsule-done-text").Text == "已粘贴到前台应用"
+	})
+
+	app.Post(func() { ctl.setCapsuleState(capsuleState{kind: capsuleRecording}) })
+	app.WaitUntil(2*time.Second, func() bool {
+		return !app.Exists("id:capsule-done") && app.Exists("id:capsule")
+	})
+	time.Sleep(capsuleDoneLinger + 250*time.Millisecond)
+	if !app.Exists("id:capsule") || app.Exists("id:capsule-done") {
+		t.Fatalf("stale done timer changed capsule: dark=%v done=%v", app.Exists("id:capsule"), app.Exists("id:capsule-done"))
 	}
 }
 
