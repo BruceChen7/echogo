@@ -140,15 +140,42 @@ func (c *Config) Normalize(home string) {
 	}
 }
 
+// ResolvedLLMKey prefers the config's apiKey, then apiKeyEnv from the process
+// environment (or env in tests), then the same variable from ~/.config/echogo/env,
+// which GUI launches read because LaunchServices does not pass shell exports.
 func (c Config) ResolvedLLMKey(env map[string]string) string {
 	if key := strings.TrimSpace(c.LLM.APIKey); key != "" {
 		return key
 	}
-	if c.LLM.APIKeyEnv == "" {
+	name := strings.TrimSpace(c.LLM.APIKeyEnv)
+	if name == "" {
 		return ""
 	}
-	if env == nil {
-		return strings.TrimSpace(os.Getenv(c.LLM.APIKeyEnv))
+	if env != nil {
+		if v := strings.TrimSpace(env[name]); v != "" {
+			return v
+		}
+	} else if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+		return v
 	}
-	return strings.TrimSpace(env[c.LLM.APIKeyEnv])
+	return strings.TrimSpace(readEnvFile()[name])
+}
+
+func readEnvFile() map[string]string {
+	out := map[string]string{}
+	data, err := os.ReadFile(filepath.Join(Dir(), "env"))
+	if err != nil {
+		return out
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if k, v, ok := strings.Cut(line, "="); ok {
+			k = strings.TrimSpace(strings.TrimPrefix(k, "export "))
+			out[k] = strings.Trim(strings.TrimSpace(v), `"'`)
+		}
+	}
+	return out
 }

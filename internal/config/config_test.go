@@ -72,3 +72,18 @@ func TestResolvedLLMKeyPrefersConfigThenEnv(t *testing.T) {
 		t.Errorf("config key = %q", got)
 	}
 }
+
+func TestResolvedLLMKeyReadsEnvFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ECHOGO_CONFIG_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, "env"), []byte("# key\nexport DEEPSEEK_API_KEY=\"file-key\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Default()
+	if got := cfg.ResolvedLLMKey(map[string]string{}); got != "file-key" {
+		t.Errorf("env file key = %q", got)
+	}
+	if got := cfg.ResolvedLLMKey(map[string]string{"DEEPSEEK_API_KEY": "proc-key"}); got != "proc-key" {
+		t.Errorf("process env should win: %q", got)
+	}
+}

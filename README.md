@@ -28,6 +28,8 @@
 
 首次运行自动生成默认配置。运行时默认找 `~/Library/Application Support/EchoGo/runtime/bin/qwen3_asr_server`，模型默认找上述模型目录；可用 `asr.runtimeDir` / `asr.serverPath` / `asr.modelDir` 覆盖。
 
+API Key 解析顺序：`llm.apiKey`（配置文件）→ 进程环境变量（如 `DEEPSEEK_API_KEY`）→ `~/.config/echogo/env` 里的同名变量。Finder / Raycast 启动的 GUI 应用拿不到 shell export，所以推荐把 key 写进 `~/.config/echogo/env`（0600，每行 `KEY=VALUE`，可用 `export KEY=VALUE` 和 `#` 注释），配置文件里保持 `"apiKey": ""`。
+
 ## Makefile 命令
 
 ```sh
