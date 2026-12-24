@@ -19,6 +19,7 @@ type Recognizer func(ctx context.Context) (string, error)
 type Processor struct {
 	Polisher         polish.Polisher
 	Paster           Paster
+	Finalize         func(string) string
 	LLMEnabled       bool
 	HasLLMKey        bool
 	MinCharsToPolish int
@@ -42,8 +43,8 @@ func (p Processor) Process(ctx context.Context, recognize Recognizer, frontPID i
 	return p.ProcessText(ctx, raw, frontPID)
 }
 
-// ProcessText polishes raw text and inserts it.
-func (p Processor) ProcessText(ctx context.Context, raw string, frontPID int) (Result, error) {
+// FinishText polishes raw text and applies finalize without inserting it.
+func (p Processor) FinishText(ctx context.Context, raw string) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
@@ -63,12 +64,24 @@ func (p Processor) ProcessText(ctx context.Context, raw string, frontPID int) (R
 			}
 		}
 	}
+	if p.Finalize != nil {
+		final = strings.TrimSpace(p.Finalize(final))
+	}
 	res.Final = final
+	return res, nil
+}
+
+// ProcessText polishes raw text and inserts it.
+func (p Processor) ProcessText(ctx context.Context, raw string, frontPID int) (Result, error) {
+	res, err := p.FinishText(ctx, raw)
+	if err != nil {
+		return res, err
+	}
 	if err := ctx.Err(); err != nil {
 		return res, err
 	}
 	if p.Paster != nil {
-		outcome, err := p.Paster(final, frontPID, p.RestoreDelay)
+		outcome, err := p.Paster(res.Final, frontPID, p.RestoreDelay)
 		if err != nil {
 			return res, err
 		}

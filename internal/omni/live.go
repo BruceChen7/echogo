@@ -362,6 +362,19 @@ func (s *Stream) finishLive(ctx context.Context) (string, bool) {
 }
 
 func (s *Stream) finalHTTP(ctx context.Context, pcm []byte) (string, error) {
+	return transcribePCM(ctx, s.ep, pcm, s.language, s.prompt)
+}
+
+func (r *Runtime) Transcribe(ctx context.Context, pcm []byte, opts StreamOptions) (string, error) {
+	ep, release, err := r.Acquire(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	return transcribePCM(ctx, ep, pcm, normalizeLang(opts.Language), opts.Prompt)
+}
+
+func transcribePCM(ctx context.Context, ep endpoint, pcm []byte, language, prompt string) (string, error) {
 	if len(pcm) == 0 {
 		return "", nil
 	}
@@ -374,14 +387,14 @@ func (s *Stream) finalHTTP(ctx context.Context, pcm []byte) (string, error) {
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)
 	field := func(k, v string) { _ = w.WriteField(k, v) }
-	field("model", s.ep.model)
+	field("model", ep.model)
 	field("stream", "true")
 	field("response_format", "json")
-	if s.language != "" {
-		field("language", s.language)
+	if language != "" {
+		field("language", language)
 	}
-	if strings.TrimSpace(s.prompt) != "" {
-		field("prompt", s.prompt)
+	if strings.TrimSpace(prompt) != "" {
+		field("prompt", prompt)
 	}
 	field("max_new_tokens", strconv.Itoa(maxTokens))
 	field("stop_at_end_of_text", "true")
@@ -392,7 +405,7 @@ func (s *Stream) finalHTTP(ctx context.Context, pcm []byte) (string, error) {
 	_, _ = fw.Write(pcmToWAV(pcm))
 	_ = w.Close()
 
-	req, err := http.NewRequestWithContext(fctx, http.MethodPost, s.ep.base()+"/v1/audio/transcriptions", &body)
+	req, err := http.NewRequestWithContext(fctx, http.MethodPost, ep.base()+"/v1/audio/transcriptions", &body)
 	if err != nil {
 		return "", err
 	}
@@ -453,7 +466,6 @@ func (s *Stream) finalHTTP(ctx context.Context, pcm []byte) (string, error) {
 		}
 	}
 }
-
 func snippets(raw []byte) string {
 	s := strings.TrimSpace(string(raw))
 	if len(s) > 160 {

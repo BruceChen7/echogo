@@ -23,12 +23,14 @@ import (
 	"github.com/nsgo-dev/nsgo/microphone"
 
 	"echogo/internal/config"
+	"echogo/internal/dict"
+	"echogo/internal/dictstore"
 	"echogo/internal/history"
+	"echogo/internal/menubar"
 	"echogo/internal/omni"
 	"echogo/internal/paste"
 	"echogo/internal/pipeline"
 	"echogo/internal/polish"
-	"echogo/internal/vocab"
 	"echogo/internal/wav"
 )
 
@@ -61,14 +63,40 @@ type Controller struct {
 	cfgPath     string
 	historyPath string
 
-	vocab       vocab.Vocab
-	polisher    polish.Polisher
-	pasteFn     pipeline.Paster
-	authorize   func() error
-	capture     captureFunc
-	openLive    liveOpener
-	runtime     *omni.Runtime
-	recordingFn func() string
+	dictStore      *dictstore.Store
+	dictRev        *core.Signal[int]
+	dictUI         *core.Signal[dictUIState]
+	dictQuery      *core.Signal[string]
+	dictTerm       *core.Signal[string]
+	dictAliases    *core.Signal[string]
+	dictContext    *core.Signal[string]
+	dictGroupName  *core.Signal[string]
+	histUI         *core.Signal[historyUIState]
+	histQuery      *core.Signal[string]
+	histDraft      *core.Signal[string]
+	histSelection  *core.Signal[string]
+	histRev        *core.Signal[int]
+	histWindow     *desktop.Window
+	copyFn         func(string) error
+	accessTrusted  func() bool
+	probeReadiness func() string
+	readiness      string
+	inputMu        sync.RWMutex
+	inputDevice    string
+	micDevices     []microphone.Device
+	recent         []history.Result
+	startedAt      time.Time
+	processingAt   time.Time
+	pickImport     func(done func(name string, data []byte, err error))
+	saveExport     func(name string, data []byte, done func(saved bool, path string, err error))
+	polisher       polish.Polisher
+	pasteFn        pipeline.Paster
+	authorize      func() error
+	capture        captureFunc
+	openLive       liveOpener
+	retryRecog     func(ctx context.Context, pcm []byte, opts omni.StreamOptions) (string, error)
+	runtime        *omni.Runtime
+	recordingFn    func() string
 
 	phase   *core.Signal[string]
 	status  *core.Signal[string]
@@ -97,44 +125,87 @@ func NewController(app *core.Scope) *Controller {
 
 func newController(app *core.Scope, cfg config.Config) *Controller {
 	llmKey := cfg.ResolvedLLMKey(nil)
-	v := vocab.Load(cfg.VocabPath)
 	rt := omni.NewRuntime(omni.Config{
 		RuntimeDir: cfg.ASR.RuntimeDir,
 		ServerPath: cfg.ASR.ServerPath,
 		ModelDir:   cfg.ASR.ModelDir,
 	})
 	c := &Controller{
-		app:         app,
-		cfg:         cfg,
-		cfgPath:     config.Path(),
-		historyPath: config.HistoryPath(),
-		vocab:       v,
-		polisher: polish.OpenAI{
-			BaseURL:         cfg.LLM.BaseURL,
-			Model:           cfg.LLM.Model,
-			APIKey:          llmKey,
-			DisableThinking: cfg.LLM.DisableThinking,
-			Vocab:           v,
-			Client:          &http.Client{Timeout: time.Duration(cfg.LLM.TimeoutSeconds) * time.Second},
+		app:           app,
+		cfg:           cfg,
+		cfgPath:       config.Path(),
+		historyPath:   config.HistoryPath(),
+		pasteFn:       paste.Paste,
+		runtime:       rt,
+		authorize:     microphone.Authorize,
+		accessTrusted: paste.AccessibilityTrusted,
+		inputDevice:   cfg.InputDevice,
+		phase:         core.NewSignal(app, phaseIdle),
+		status:        core.NewSignal(app, "就绪"),
+		last:          core.NewSignal(app, ""),
+		partial:       core.NewSignal(app, ""),
+		warn:          core.NewSignal(app, ""),
+		dictRev:       core.NewSignal(app, 0),
+		dictUI: core.NewSignalFunc(app, dictUIState{Filter: "all"}, func(a, b dictUIState) bool {
+			return a.Rev == b.Rev
+		}),
+		dictQuery:     core.NewSignal(app, ""),
+		dictTerm:      core.NewSignal(app, ""),
+		dictAliases:   core.NewSignal(app, ""),
+		dictContext:   core.NewSignal(app, ""),
+		dictGroupName: core.NewSignal(app, ""),
+		histUI: core.NewSignalFunc(app, historyUIState{}, func(a, b historyUIState) bool {
+			return a.Rev == b.Rev
+		}),
+		histQuery:     core.NewSignal(app, ""),
+		histDraft:     core.NewSignal(app, ""),
+		histSelection: core.NewSignal(app, ""),
+		histRev:       core.NewSignal(app, 0),
+	}
+	dictPath := cfg.DictionaryPath
+	if dictPath == "" {
+		dictPath = filepath.Join(config.Dir(), "dictionary.json")
+	}
+	store, loadErr := dictstore.Open(dictPath, cfg.VocabPath, nil, nil)
+	if store != nil {
+		c.dictStore = store
+		store.SetOnChange(func() {
+			c.post(func() { c.dictRev.Set(c.dictRev.Get() + 1) })
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		go store.Watch(ctx, time.Second)
+		app.Cleanup(cancel)
+	}
+	c.capture = func(rate int, samples func([]int16)) (captureStream, error) {
+		return microphone.CaptureFrom(c.currentInputDevice(), rate, samples)
+	}
+	c.probeReadiness = c.defaultReadiness
+	c.copyFn = paste.Copy
+	c.pickImport = c.defaultPickImport
+	c.saveExport = c.defaultSaveExport
+	c.polisher = polish.OpenAI{
+		BaseURL:         cfg.LLM.BaseURL,
+		Model:           cfg.LLM.Model,
+		APIKey:          llmKey,
+		DisableThinking: cfg.LLM.DisableThinking,
+		Glossary: func() string {
+			if c.dictStore == nil {
+				return ""
+			}
+			snap := c.dictStore.Snapshot()
+			return dict.PolishPrompt(snap, snap.ActiveGroupID)
 		},
-		pasteFn:   paste.Paste,
-		runtime:   rt,
-		authorize: microphone.Authorize,
-		capture: func(rate int, samples func([]int16)) (captureStream, error) {
-			return microphone.CaptureFrom(cfg.InputDevice, rate, samples)
-		},
-		openLive: func(ctx context.Context, opts omni.StreamOptions) (liveSession, error) {
-			return rt.Open(ctx, opts)
-		},
-		phase:   core.NewSignal(app, phaseIdle),
-		status:  core.NewSignal(app, "就绪"),
-		last:    core.NewSignal(app, ""),
-		partial: core.NewSignal(app, ""),
-		warn:    core.NewSignal(app, ""),
+		Client: &http.Client{Timeout: time.Duration(cfg.LLM.TimeoutSeconds) * time.Second},
 	}
 	if !cfg.LLM.Enabled {
 		c.warn.Set("已关闭 LLM 润色，将直接输出识别原文")
 	}
+	if loadErr != nil {
+		c.warn.Set("词典读取失败，已使用空词典：" + loadErr.Error())
+	}
+	c.refreshRecent()
+	c.refreshMicDevices()
+	c.refreshReadiness()
 	app.Cleanup(rt.Close)
 	return c
 }
@@ -174,6 +245,16 @@ func App(app *core.Scope) {
 	if hotkey.State() == core.HotKeyTaken || hotkey.State() == core.HotKeyUnsupported {
 		c.warn.Set("全局快捷键 " + c.cfg.Hotkey + " 注册失败，请在菜单或面板里操作")
 	}
+	if key := pasteLastKey(c.cfg.PasteLastHotkey); key != "" {
+		pk := desktop.RegisterHotKey(app, key, c.pasteLastResult)
+		if pk.State() == core.HotKeyTaken || pk.State() == core.HotKeyUnsupported {
+			c.warn.Set("粘贴上次快捷键 " + key + " 注册失败，可在菜单里操作")
+		}
+	}
+	stopDevices := microphone.WatchDevices(func() {
+		c.post(c.refreshMicDevices)
+	})
+	app.Cleanup(stopDevices)
 }
 
 func (c *Controller) trayView(cx *core.Scope) core.Node {
@@ -183,6 +264,8 @@ func (c *Controller) trayView(cx *core.Scope) core.Node {
 			core.Icon{SVG: lucide.Mic(), Class: "size-4 text-black dark:text-white"},
 			showIf(func() bool { return c.phase.Get() == phaseRecording },
 				core.View{Class: "w-2 h-2 rounded-full bg-red-500"}),
+			showIf(func() bool { return c.phase.Get() == phaseProcessing },
+				core.View{Class: "w-2 h-2 rounded-full bg-blue-500"}),
 		},
 	}
 }
@@ -221,29 +304,7 @@ func (c *Controller) capsuleView(cx *core.Scope) core.Node {
 }
 
 func (c *Controller) trayMenu() []desktop.MenuItem {
-	items := []desktop.MenuItem{
-		{Label: c.status.Get(), Disabled: true},
-		{Separator: true},
-	}
-	switch c.phase.Get() {
-	case phaseIdle:
-		items = append(items, desktop.MenuItem{Label: "开始录音", OnSelect: c.Toggle})
-	case phaseRecording:
-		items = append(items, desktop.MenuItem{Label: "结束录音", OnSelect: c.Toggle})
-	default:
-		items = append(items, desktop.MenuItem{Label: "正在识别…", Disabled: true})
-	}
-	if c.last.Get() != "" {
-		items = append(items, desktop.MenuItem{Label: "复制上次结果", OnSelect: c.copyLast})
-	}
-	items = append(items,
-		desktop.MenuItem{Separator: true},
-		desktop.MenuItem{Label: "打开配置…", OnSelect: c.openConfig},
-		desktop.MenuItem{Label: "辅助功能权限…", OnSelect: c.guideAccessibility},
-		desktop.MenuItem{Separator: true},
-		desktop.MenuItem{Label: "退出 EchoGo", Role: desktop.MenuQuit},
-	)
-	return items
+	return c.toDesktopMenu(menubar.Build(c.menuState()))
 }
 
 func (c *Controller) panelView(cx *core.Scope) core.Node {
@@ -327,6 +388,8 @@ func (c *Controller) Toggle() {
 func (c *Controller) startRecording() {
 	c.sessionID++
 	id := c.sessionID
+	c.startedAt = time.Now()
+	c.processingAt = time.Time{}
 	c.stopCh = make(chan struct{})
 	stopCh := c.stopCh
 	c.frontPID = 0
@@ -399,6 +462,7 @@ func (c *Controller) stopRecording() {
 	if c.phase.Get() != phaseRecording {
 		return
 	}
+	c.processingAt = time.Now()
 	c.phase.Set(phaseProcessing)
 	c.status.Set("正在识别…")
 	if c.stopCh != nil {
@@ -452,10 +516,12 @@ func (c *Controller) runSession(id int64, stopCh, cancelCh <-chan struct{}, ctx 
 		err  error
 	}
 	liveCh := make(chan openResult, 1)
+	snap := c.dictStore.Snapshot()
+	prompt := dict.RecognitionHint(snap, snap.ActiveGroupID)
 	go func() {
 		s, err := c.openLive(ctx, omni.StreamOptions{
 			Language: c.cfg.ASR.Language,
-			Prompt:   c.vocab.RecognitionPrompt(),
+			Prompt:   prompt,
 		})
 		liveCh <- openResult{live: s, err: err}
 	}()
@@ -640,8 +706,12 @@ func (c *Controller) runSession(id int64, stopCh, cancelCh <-chan struct{}, ctx 
 	})
 
 	proc := pipeline.Processor{
-		Polisher:         c.polisher,
-		Paster:           c.pasteFn,
+		Polisher: c.polisher,
+		Paster:   c.pasteFn,
+		Finalize: func(text string) string {
+			snap := c.dictStore.Snapshot()
+			return dict.Replace(text, snap, snap.ActiveGroupID)
+		},
 		LLMEnabled:       c.cfg.LLM.Enabled,
 		HasLLMKey:        c.cfg.ResolvedLLMKey(nil) != "",
 		MinCharsToPolish: c.cfg.LLM.MinCharsToPolish,
@@ -652,15 +722,23 @@ func (c *Controller) runSession(id int64, stopCh, cancelCh <-chan struct{}, ctx 
 	}, c.frontPID)
 	session.Close()
 	if err != nil {
-		_ = os.Remove(wavPath)
 		if errors.Is(err, context.Canceled) {
+			_ = os.Remove(wavPath)
 			return
 		}
-		c.fail(id, liveErrorText(err))
+		msg := liveErrorText(err)
+		_ = history.Append(c.historyPath, history.Entry{
+			WAV: wavPath, DurationMs: durationMs, Status: history.StatusFailed, Error: msg,
+		})
+		c.post(c.bumpHistory)
+		c.fail(id, msg)
 		return
 	}
 	if strings.TrimSpace(res.Raw) == "" {
-		_ = os.Remove(wavPath)
+		_ = history.Append(c.historyPath, history.Entry{
+			WAV: wavPath, DurationMs: durationMs, Status: history.StatusFailed, Error: "未识别到语音",
+		})
+		c.post(c.bumpHistory)
 		c.failMsg(id, "未识别到语音")
 		return
 	}
@@ -668,6 +746,8 @@ func (c *Controller) runSession(id int64, stopCh, cancelCh <-chan struct{}, ctx 
 		Raw: res.Raw, Final: res.Final, WAV: wavPath,
 		DurationMs: durationMs, Polished: res.Polished, Warning: res.Warning,
 	})
+	c.post(c.bumpHistory)
+	c.noteHits(res.Final)
 	c.post(func() {
 		if c.sessionID != id {
 			return
@@ -692,6 +772,77 @@ func (c *Controller) runSession(id int64, stopCh, cancelCh <-chan struct{}, ctx 
 }
 
 func (c *Controller) post(fn func()) { c.app.Post(fn) }
+
+func (c *Controller) retryEntry(ctx context.Context, id string) (history.Entry, error) {
+	e, ok := history.Find(c.historyPath, id)
+	if !ok {
+		return history.Entry{}, errors.New("记录不存在")
+	}
+	if e.WAV == "" {
+		return history.Entry{}, errors.New("这条记录没有保留录音")
+	}
+	pcm, err := wav.ReadPCM(e.WAV)
+	if err != nil {
+		return history.Entry{}, err
+	}
+	if c.retryRecog == nil {
+		return history.Entry{}, errors.New("本地识别不可用")
+	}
+	snap := c.dictStore.Snapshot()
+	raw, err := c.retryRecog(ctx, pcm, omni.StreamOptions{
+		Language: c.cfg.ASR.Language,
+		Prompt:   dict.RecognitionHint(snap, snap.ActiveGroupID),
+	})
+	if err != nil {
+		return history.Entry{}, err
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return history.Entry{}, errors.New("未识别到语音")
+	}
+	proc := pipeline.Processor{
+		Polisher: c.polisher,
+		Finalize: func(text string) string {
+			snap := c.dictStore.Snapshot()
+			return dict.Replace(text, snap, snap.ActiveGroupID)
+		},
+		LLMEnabled:       c.cfg.LLM.Enabled,
+		HasLLMKey:        c.cfg.ResolvedLLMKey(nil) != "",
+		MinCharsToPolish: c.cfg.LLM.MinCharsToPolish,
+	}
+	res, err := proc.FinishText(ctx, raw)
+	if err != nil {
+		return history.Entry{}, err
+	}
+	updated, err := history.Update(c.historyPath, id, func(e *history.Entry) error {
+		e.Raw = res.Raw
+		e.Final = res.Final
+		e.Polished = res.Polished
+		e.Warning = res.Warning
+		e.Status = history.StatusDone
+		e.Error = ""
+		return nil
+	})
+	if err == nil {
+		c.noteHits(updated.Final)
+	}
+	return updated, err
+}
+
+func (c *Controller) noteHits(text string) {
+	if c.dictStore == nil || strings.TrimSpace(text) == "" {
+		return
+	}
+	go func() {
+		_, _ = c.dictStore.Update(func(f *dict.File) error {
+			touched := dict.MarkHits(f, f.ActiveGroupID, text, time.Now())
+			if len(touched) == 0 {
+				return dictstore.ErrNoChange
+			}
+			return nil
+		})
+	}()
+}
 
 func (c *Controller) fail(id int64, msg string) {
 	c.post(func() {
@@ -726,7 +877,11 @@ func (c *Controller) copyLast() {
 	if text == "" {
 		return
 	}
-	go func() { _ = paste.Copy(text) }()
+	go func() {
+		if c.copyFn != nil {
+			_ = c.copyFn(text)
+		}
+	}()
 	c.status.Set("已复制上次结果")
 }
 

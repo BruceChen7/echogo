@@ -8,8 +8,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"echogo/internal/vocab"
 )
 
 func TestOpenAIPolishSendsPromptAndParsesReply(t *testing.T) {
@@ -35,7 +33,7 @@ func TestOpenAIPolishSendsPromptAndParsesReply(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p := OpenAI{BaseURL: srv.URL, Model: "deepseek-v4.1-flash", APIKey: "k1", DisableThinking: true, Vocab: vocab.Vocab{Terms: []string{"SwiftPM"}}}
+	p := OpenAI{BaseURL: srv.URL, Model: "deepseek-v4.1-flash", APIKey: "k1", DisableThinking: true, Glossary: func() string { return "专词：SwiftPM" }}
 	text, err := p.Polish(context.Background(), "呃那个我用 SwiftPM 试试")
 	if err != nil {
 		t.Fatal(err)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,8 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"echogo/internal/config"
+	"echogo/internal/dict"
+	"echogo/internal/history"
 	"echogo/internal/omni"
 	"echogo/internal/paste"
 )
@@ -86,6 +89,7 @@ func testConfig(t *testing.T, dir string) config.Config {
 	t.Setenv("ECHOGO_CONFIG_DIR", dir)
 	cfg := config.Default()
 	cfg.Normalize(dir)
+	cfg.DictionaryPath = filepath.Join(dir, "dictionary.json")
 	cfg.LLM.Enabled = false
 	cfg.ASR.Language = "zh"
 	return cfg
@@ -322,5 +326,122 @@ func TestCancelRecordingDiscardsWithoutPaste(t *testing.T) {
 	}
 	if data, err := os.ReadFile(filepath.Join(dir, "history", "entries.jsonl")); err == nil && len(data) > 0 {
 		t.Errorf("history written after cancel: %s", data)
+	}
+}
+
+func TestFailedRecognitionRetainsRecordingAndRetry(t *testing.T) {
+	dir := t.TempDir()
+	cfg := testConfig(t, dir)
+	var (
+		capture *fakeCapture
+		ctl     *Controller
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		ctl = newController(cx, cfg)
+		ctl.authorize = func() error { return nil }
+		capture = &fakeCapture{ended: make(chan struct{})}
+		ctl.capture = func(_ int, samples func([]int16)) (captureStream, error) {
+			capture.mu.Lock()
+			capture.samples = samples
+			capture.mu.Unlock()
+			return capture, nil
+		}
+		ctl.openLive = func(context.Context, omni.StreamOptions) (liveSession, error) {
+			l := newFakeLive("")
+			l.finishEr = errors.New("识别失败了")
+			return l, nil
+		}
+		return ctl.panelView(cx)
+	})
+	app.Press("id:start")
+	app.WaitUntil(2*time.Second, func() bool {
+		capture.mu.Lock()
+		defer capture.mu.Unlock()
+		return capture.samples != nil
+	})
+	capture.push(make([]int16, 6000))
+	app.Press("id:stop")
+	app.WaitUntil(2*time.Second, func() bool {
+		return app.Exists("id:warn") && strings.Contains(app.Find("id:warn").Text, "识别失败")
+	})
+	var failed history.Entry
+	app.WaitUntil(2*time.Second, func() bool {
+		entries := history.List(filepath.Join(dir, "history", "entries.jsonl"))
+		if len(entries) == 1 {
+			failed = entries[0]
+			return failed.Status == history.StatusFailed
+		}
+		return false
+	})
+	if failed.WAV == "" {
+		t.Fatalf("failed entry lost WAV: %+v", failed)
+	}
+	if _, err := os.Stat(failed.WAV); err != nil {
+		t.Errorf("WAV removed: %v", err)
+	}
+	var gotPrompt string
+	ctl.retryRecog = func(_ context.Context, pcm []byte, opts omni.StreamOptions) (string, error) {
+		if len(pcm) == 0 {
+			t.Errorf("empty retry pcm")
+		}
+		gotPrompt = opts.Prompt
+		return "重试后的原文", nil
+	}
+	updated, err := ctl.retryEntry(context.Background(), failed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != history.StatusDone || updated.Final != "重试后的原文" || updated.Raw != "重试后的原文" {
+		t.Errorf("updated = %+v", updated)
+	}
+	if entries := history.Recent(filepath.Join(dir, "history", "entries.jsonl"), 5); len(entries) != 1 || entries[0].ID != failed.ID {
+		t.Errorf("entries = %+v", entries)
+	}
+	_ = gotPrompt
+}
+
+func TestDictionaryHotReloadAffectsNextPrompt(t *testing.T) {
+	dir := t.TempDir()
+	cfg := testConfig(t, dir)
+	var (
+		capture *fakeCapture
+		ctl     *Controller
+		prompt  string
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		ctl = newController(cx, cfg)
+		ctl.authorize = func() error { return nil }
+		capture = &fakeCapture{ended: make(chan struct{})}
+		ctl.capture = func(_ int, samples func([]int16)) (captureStream, error) {
+			capture.mu.Lock()
+			capture.samples = samples
+			capture.mu.Unlock()
+			return capture, nil
+		}
+		ctl.openLive = func(_ context.Context, opts omni.StreamOptions) (liveSession, error) {
+			prompt = opts.Prompt
+			return newFakeLive("测试"), nil
+		}
+		ctl.pasteFn = func(string, int, time.Duration) (paste.Outcome, error) { return paste.Pasted, nil }
+		return ctl.panelView(cx)
+	})
+	rev, err := ctl.dictStore.Update(func(f *dict.File) error {
+		_, err := dict.AddEntry(f, dict.Entry{Term: "Alpha", Weight: 5, Enabled: true}, time.Now())
+		return err
+	})
+	if err != nil || rev != 1 {
+		t.Fatalf("update rev=%d err=%v", rev, err)
+	}
+	app.Press("id:start")
+	app.WaitUntil(2*time.Second, func() bool {
+		capture.mu.Lock()
+		defer capture.mu.Unlock()
+		return capture.samples != nil
+	})
+	capture.push(make([]int16, 6000))
+	app.Press("id:stop")
+	app.WaitUntil(2*time.Second, func() bool { return app.Find("id:phase").Text == "空闲" })
+	if prompt != "Alpha" {
+		t.Errorf("prompt = %q", prompt)
 	}
 }

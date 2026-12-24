@@ -5,8 +5,6 @@ import (
 	"os"
 	"testing"
 	"time"
-
-	"echogo/internal/vocab"
 )
 
 func TestRealOpenCodePolish(t *testing.T) {
@@ -17,7 +15,7 @@ func TestRealOpenCodePolish(t *testing.T) {
 	if key == "" {
 		t.Skip("no OPENCODE_API_KEY")
 	}
-	p := OpenAI{BaseURL: "https://opencode.ai/inference/go/openai/v1", Model: "deepseek-v4.1-flash", APIKey: key, DisableThinking: true, Vocab: vocab.Vocab{Terms: []string{"SwiftPM"}}}
+	p := OpenAI{BaseURL: "https://opencode.ai/inference/go/openai/v1", Model: "deepseek-v4.1-flash", APIKey: key, DisableThinking: true, Glossary: func() string { return "专词：SwiftPM" }}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	out, err := p.Polish(ctx, "呃那个今天天气不错，我们试一下 SwiftPM")
