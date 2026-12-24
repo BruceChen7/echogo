@@ -3,11 +3,15 @@ package polish
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -70,6 +74,9 @@ func (p OpenAI) Polish(ctx context.Context, raw string) (string, error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+p.APIKey)
+	if opencodeHost(url) {
+		req.Header.Set("x-opencode-session", newSessionID())
+	}
 
 	client := p.Client
 	if client == nil {
@@ -99,6 +106,23 @@ func (p OpenAI) Polish(ctx context.Context, raw string) (string, error) {
 		return "", errors.New("LLM 返回为空")
 	}
 	return text, nil
+}
+
+func opencodeHost(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "opencode.ai" || strings.HasSuffix(host, ".opencode.ai")
+}
+
+func newSessionID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return strconv.FormatInt(time.Now().UnixNano(), 36)
+	}
+	return hex.EncodeToString(b[:])
 }
 
 func stripFence(s string) string {

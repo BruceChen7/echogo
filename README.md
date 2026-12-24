@@ -4,7 +4,7 @@
 
 - **识别**：自己拉起 `qwen3_asr_server`（SGLang-Omni 原生 MLX 运行时，Qwen3-ASR 1.7B 8bit，运行时装在 `~/Library/Application Support/EchoGo/runtime/bin`，不依赖 Voxt.app），走 `/v1/realtime` 流式预览（录音中逐字上屏），停录走 `transcription.done`，失败回退 `/v1/audio/transcriptions`
 - **词表注入 ASR**：`~/.config/echogo/vocab.txt` 的专词和纠错目标词作为 `final_prompt` / `prompt` 传给本地引擎（同 Echo 的上下文偏置），同时注入润色提示词
-- **润色**：OpenAI 兼容 `/chat/completions`（默认 DeepSeek，`deepseek-flash`）
+- **润色**：OpenAI 兼容 `/chat/completions`（默认 OpenCode Go：`https://opencode.ai/inference/go/openai/v1`，模型 `deepseek-v4.1-flash`，Key 读 `OPENCODE_API_KEY`；请求自动带 `x-opencode-session` 路由头）
 - **粘贴**：purego 调 CGEvent 发送 ⌘V，保留原剪贴板（TransientType 标记），无辅助功能权限时退回复制
 - **UI**：菜单栏托盘 + 下拉菜单 + 面板 + 录音胶囊浮窗（`NoActivate` 不抢焦点）
 
@@ -19,7 +19,7 @@
 ```json
 {
   "asr": { "provider": "omni", "language": "zh" },
-  "llm": { "enabled": true, "baseUrl": "https://api.deepseek.com", "model": "deepseek-flash", "apiKeyEnv": "DEEPSEEK_API_KEY" },
+  "llm": { "enabled": true, "baseUrl": "https://opencode.ai/inference/go/openai/v1", "model": "deepseek-v4.1-flash", "apiKeyEnv": "OPENCODE_API_KEY" },
   "inputDevice": "",
   "hotkey": "alt+space",
   "vocabPath": "~/.config/echogo/vocab.txt"
@@ -28,7 +28,7 @@
 
 首次运行自动生成默认配置。运行时默认找 `~/Library/Application Support/EchoGo/runtime/bin/qwen3_asr_server`，模型默认找上述模型目录；可用 `asr.runtimeDir` / `asr.serverPath` / `asr.modelDir` 覆盖。
 
-API Key 解析顺序：`llm.apiKey`（配置文件）→ 进程环境变量（如 `DEEPSEEK_API_KEY`）→ `~/.config/echogo/env` 里的同名变量。Finder / Raycast 启动的 GUI 应用拿不到 shell export，所以推荐把 key 写进 `~/.config/echogo/env`（0600，每行 `KEY=VALUE`，可用 `export KEY=VALUE` 和 `#` 注释），配置文件里保持 `"apiKey": ""`。
+API Key 解析顺序：`llm.apiKey`（配置文件）→ 进程环境变量（如 `OPENCODE_API_KEY`）→ `~/.config/echogo/env` 里的同名变量。Finder / Raycast 启动的 GUI 应用拿不到 shell export，所以推荐把 key 写进 `~/.config/echogo/env`（0600，每行 `KEY=VALUE`，可用 `export KEY=VALUE` 和 `#` 注释），配置文件里保持 `"apiKey": ""`。
 
 ## Makefile 命令
 

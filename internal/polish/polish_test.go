@@ -64,3 +64,15 @@ func TestOpenAIPolishErrors(t *testing.T) {
 		t.Fatalf("err = %v, want HTTP 401", err)
 	}
 }
+
+func TestOpencodeHost(t *testing.T) {
+	if !opencodeHost("https://opencode.ai/inference/go/openai/v1/chat/completions") {
+		t.Error("opencode.ai should be detected")
+	}
+	if opencodeHost("https://api.deepseek.com/chat/completions") {
+		t.Error("deepseek should not be treated as opencode")
+	}
+	if id := newSessionID(); len(id) != 32 {
+		t.Errorf("session id = %q", id)
+	}
+}

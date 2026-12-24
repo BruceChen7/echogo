@@ -14,7 +14,7 @@ func TestLoadCreatesDefaultFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.ASR.Provider != "omni" || cfg.LLM.Model != "deepseek-flash" || cfg.Hotkey != "alt+space" {
+	if cfg.ASR.Provider != "omni" || cfg.LLM.Model != "deepseek-v4.1-flash" || cfg.LLM.APIKeyEnv != "OPENCODE_API_KEY" || cfg.Hotkey != "alt+space" {
 		t.Fatalf("defaults not applied: %+v", cfg)
 	}
 	info, err := os.Stat(filepath.Join(dir, "config.json"))
@@ -40,7 +40,7 @@ func TestLoadPartialOverrides(t *testing.T) {
 	if cfg.LLM.Enabled || cfg.LLM.Model != "other" {
 		t.Errorf("llm override lost: %+v", cfg.LLM)
 	}
-	if cfg.LLM.BaseURL != "https://api.deepseek.com" {
+	if cfg.LLM.BaseURL != "https://opencode.ai/inference/go/openai/v1" {
 		t.Errorf("baseUrl default lost: %q", cfg.LLM.BaseURL)
 	}
 	if cfg.ASR.Language != "en" || cfg.ASR.Provider != "omni" {
@@ -64,11 +64,11 @@ func TestLoadReportsMalformedJSON(t *testing.T) {
 
 func TestResolvedLLMKeyPrefersConfigThenEnv(t *testing.T) {
 	cfg := Default()
-	if got := cfg.ResolvedLLMKey(map[string]string{"DEEPSEEK_API_KEY": " env-key "}); got != "env-key" {
+	if got := cfg.ResolvedLLMKey(map[string]string{"OPENCODE_API_KEY": " env-key "}); got != "env-key" {
 		t.Errorf("env key = %q", got)
 	}
 	cfg.LLM.APIKey = " file-key "
-	if got := cfg.ResolvedLLMKey(map[string]string{"DEEPSEEK_API_KEY": "env-key"}); got != "file-key" {
+	if got := cfg.ResolvedLLMKey(map[string]string{"OPENCODE_API_KEY": "env-key"}); got != "file-key" {
 		t.Errorf("config key = %q", got)
 	}
 }
@@ -76,14 +76,14 @@ func TestResolvedLLMKeyPrefersConfigThenEnv(t *testing.T) {
 func TestResolvedLLMKeyReadsEnvFile(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("ECHOGO_CONFIG_DIR", dir)
-	if err := os.WriteFile(filepath.Join(dir, "env"), []byte("# key\nexport DEEPSEEK_API_KEY=\"file-key\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "env"), []byte("# key\nexport OPENCODE_API_KEY=\"file-key\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg := Default()
 	if got := cfg.ResolvedLLMKey(map[string]string{}); got != "file-key" {
 		t.Errorf("env file key = %q", got)
 	}
-	if got := cfg.ResolvedLLMKey(map[string]string{"DEEPSEEK_API_KEY": "proc-key"}); got != "proc-key" {
+	if got := cfg.ResolvedLLMKey(map[string]string{"OPENCODE_API_KEY": "proc-key"}); got != "proc-key" {
 		t.Errorf("process env should win: %q", got)
 	}
 }

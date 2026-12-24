@@ -44,10 +44,10 @@ func Default() Config {
 		},
 		LLM: LLMConfig{
 			Enabled:          true,
-			BaseURL:          "https://api.deepseek.com",
-			Model:            "deepseek-flash",
+			BaseURL:          "https://opencode.ai/inference/go/openai/v1",
+			Model:            "deepseek-v4.1-flash",
 			APIKey:           "",
-			APIKeyEnv:        "DEEPSEEK_API_KEY",
+			APIKeyEnv:        "OPENCODE_API_KEY",
 			TimeoutSeconds:   120,
 			MinCharsToPolish: 4,
 		},
@@ -112,13 +112,13 @@ func (c *Config) Normalize(home string) {
 		c.ASR.Provider = "omni"
 	}
 	if c.LLM.BaseURL == "" {
-		c.LLM.BaseURL = "https://api.deepseek.com"
+		c.LLM.BaseURL = "https://opencode.ai/inference/go/openai/v1"
 	}
 	if c.LLM.Model == "" {
-		c.LLM.Model = "deepseek-flash"
+		c.LLM.Model = "deepseek-v4.1-flash"
 	}
 	if c.LLM.APIKeyEnv == "" {
-		c.LLM.APIKeyEnv = "DEEPSEEK_API_KEY"
+		c.LLM.APIKeyEnv = "OPENCODE_API_KEY"
 	}
 	if c.LLM.TimeoutSeconds <= 0 {
 		c.LLM.TimeoutSeconds = 120
