@@ -14,7 +14,7 @@ func TestLoadCreatesDefaultFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.ASR.Provider != "omni" || cfg.LLM.Model != "deepseek-v4.1-flash" || cfg.LLM.APIKeyEnv != "OPENCODE_API_KEY" || cfg.Hotkey != "alt+space" {
+	if cfg.ASR.Provider != "omni" || cfg.LLM.Model != "deepseek-v4.1-flash" || cfg.LLM.APIKeyEnv != "OPENCODE_API_KEY" || !cfg.LLM.DisableThinking || cfg.Hotkey != "alt+space" {
 		t.Fatalf("defaults not applied: %+v", cfg)
 	}
 	info, err := os.Stat(filepath.Join(dir, "config.json"))

@@ -24,18 +24,24 @@ type Polisher interface {
 
 // OpenAI calls an OpenAI-compatible /chat/completions endpoint (DeepSeek by default).
 type OpenAI struct {
-	BaseURL string
-	Model   string
-	APIKey  string
-	Vocab   vocab.Vocab
-	Client  *http.Client
+	BaseURL         string
+	Model           string
+	APIKey          string
+	DisableThinking bool
+	Vocab           vocab.Vocab
+	Client          *http.Client
 }
 
 var ErrMissingKey = errors.New("缺少 LLM API Key")
 
 type chatRequest struct {
-	Model    string        `json:"model"`
-	Messages []chatMessage `json:"messages"`
+	Model    string         `json:"model"`
+	Messages []chatMessage  `json:"messages"`
+	Thinking *thinkingParam `json:"thinking,omitempty"`
+}
+
+type thinkingParam struct {
+	Type string `json:"type"`
 }
 
 type chatMessage struct {
@@ -57,10 +63,14 @@ func (p OpenAI) Polish(ctx context.Context, raw string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	body, err := json.Marshal(chatRequest{
+	reqBody := chatRequest{
 		Model:    p.Model,
 		Messages: []chatMessage{{Role: "system", Content: SystemPrompt(p.Vocab)}, {Role: "user", Content: UserPrompt(raw)}},
-	})
+	}
+	if p.DisableThinking {
+		reqBody.Thinking = &thinkingParam{Type: "disabled"}
+	}
+	body, err := json.Marshal(reqBody)
 	if err != nil {
 		return "", err
 	}

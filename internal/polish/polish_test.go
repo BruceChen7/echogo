@@ -16,6 +16,9 @@ func TestOpenAIPolishSendsPromptAndParsesReply(t *testing.T) {
 	var got struct {
 		Model    string        `json:"model"`
 		Messages []chatMessage `json:"messages"`
+		Thinking *struct {
+			Type string `json:"type"`
+		} `json:"thinking"`
 	}
 	auth := ""
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -32,7 +35,7 @@ func TestOpenAIPolishSendsPromptAndParsesReply(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p := OpenAI{BaseURL: srv.URL, Model: "deepseek-flash", APIKey: "k1", Vocab: vocab.Vocab{Terms: []string{"SwiftPM"}}}
+	p := OpenAI{BaseURL: srv.URL, Model: "deepseek-v4.1-flash", APIKey: "k1", DisableThinking: true, Vocab: vocab.Vocab{Terms: []string{"SwiftPM"}}}
 	text, err := p.Polish(context.Background(), "呃那个我用 SwiftPM 试试")
 	if err != nil {
 		t.Fatal(err)
@@ -43,8 +46,11 @@ func TestOpenAIPolishSendsPromptAndParsesReply(t *testing.T) {
 	if auth != "Bearer k1" {
 		t.Errorf("auth = %q", auth)
 	}
-	if got.Model != "deepseek-flash" || len(got.Messages) != 2 {
+	if got.Model != "deepseek-v4.1-flash" || len(got.Messages) != 2 {
 		t.Fatalf("request = %+v", got)
+	}
+	if got.Thinking == nil || got.Thinking.Type != "disabled" {
+		t.Errorf("thinking = %+v, want disabled", got.Thinking)
 	}
 	if !strings.Contains(got.Messages[0].Content, "SwiftPM") || !strings.Contains(got.Messages[1].Content, "<transcript>") {
 		t.Errorf("messages = %+v", got.Messages)

@@ -19,7 +19,7 @@
 ```json
 {
   "asr": { "provider": "omni", "language": "zh" },
-  "llm": { "enabled": true, "baseUrl": "https://opencode.ai/inference/go/openai/v1", "model": "deepseek-v4.1-flash", "apiKeyEnv": "OPENCODE_API_KEY" },
+  "llm": { "enabled": true, "baseUrl": "https://opencode.ai/inference/go/openai/v1", "model": "deepseek-v4.1-flash", "apiKeyEnv": "OPENCODE_API_KEY", "disableThinking": true },
   "inputDevice": "",
   "hotkey": "alt+space",
   "vocabPath": "~/.config/echogo/vocab.txt"

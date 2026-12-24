@@ -21,6 +21,7 @@ type LLMConfig struct {
 	Model            string `json:"model"`
 	APIKey           string `json:"apiKey"`
 	APIKeyEnv        string `json:"apiKeyEnv"`
+	DisableThinking  bool   `json:"disableThinking"`
 	TimeoutSeconds   int    `json:"timeoutSeconds"`
 	MinCharsToPolish int    `json:"minCharsToPolish"`
 }
@@ -48,6 +49,7 @@ func Default() Config {
 			Model:            "deepseek-v4.1-flash",
 			APIKey:           "",
 			APIKeyEnv:        "OPENCODE_API_KEY",
+			DisableThinking:  true,
 			TimeoutSeconds:   120,
 			MinCharsToPolish: 4,
 		},
