@@ -2,6 +2,7 @@ package wav
 
 import (
 	"encoding/binary"
+	"errors"
 	"os"
 )
 
@@ -23,6 +24,10 @@ func Create(path string) (*Writer, error) {
 	}
 	w := &Writer{f: f}
 	if err := w.writeHeader(0); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if _, err := f.Seek(44, 0); err != nil {
 		f.Close()
 		return nil, err
 	}
@@ -78,4 +83,59 @@ func (w *Writer) Close() error {
 		return err
 	}
 	return w.f.Close()
+}
+
+func ReadPCM(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) < 12 || string(data[0:4]) != "RIFF" || string(data[8:12]) != "WAVE" {
+		return nil, errors.New("wav: 不是有效的 WAV 文件")
+	}
+	var (
+		fmtOK, dataOK bool
+		format        uint16
+		channels      uint16
+		bits          uint16
+		pcm           []byte
+	)
+	for pos := 12; pos+8 <= len(data); {
+		id := string(data[pos : pos+4])
+		size := int(binary.LittleEndian.Uint32(data[pos+4 : pos+8]))
+		body := pos + 8
+		end := body + size
+		if size < 0 || end > len(data) {
+			end = len(data)
+		}
+		switch id {
+		case "fmt ":
+			if end-body >= 16 {
+				format = binary.LittleEndian.Uint16(data[body : body+2])
+				channels = binary.LittleEndian.Uint16(data[body+2 : body+4])
+				bits = binary.LittleEndian.Uint16(data[body+14 : body+16])
+				fmtOK = true
+			}
+		case "data":
+			pcm = data[body:end]
+			dataOK = true
+		}
+		if size < 0 {
+			break
+		}
+		pos = end
+		if size%2 == 1 && pos < len(data) {
+			pos++
+		}
+	}
+	if !fmtOK || !dataOK {
+		return nil, errors.New("wav: 缺少 fmt 或 data 块")
+	}
+	if format != 1 || channels != 1 || bits != 16 {
+		return nil, errors.New("wav: 只支持 16-bit 单声道 PCM")
+	}
+	if len(pcm)%2 == 1 {
+		pcm = pcm[:len(pcm)-1]
+	}
+	return pcm, nil
 }

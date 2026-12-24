@@ -3,7 +3,9 @@
 本地语音输入（macOS），参考 [robbin/echo](https://github.com/robbin/echo) 的功能与交互，用 [NSGo](https://github.com/nsgo-dev/nsgo) 重写。
 
 - **识别**：自己拉起 `qwen3_asr_server`（SGLang-Omni 原生 MLX 运行时，Qwen3-ASR 1.7B 8bit，运行时装在 `~/Library/Application Support/EchoGo/runtime/bin`，不依赖 Voxt.app），走 `/v1/realtime` 流式预览（录音中逐字上屏），停录走 `transcription.done`，失败回退 `/v1/audio/transcriptions`
-- **词表注入 ASR**：`~/.config/echogo/vocab.txt` 的专词和纠错目标词作为 `final_prompt` / `prompt` 传给本地引擎（同 Echo 的上下文偏置），同时注入润色提示词
+- **词典（单词本）**：`~/.config/echogo/dictionary.json` 保存分组、词条（正确写法 / 别名 / 上下文 / 权重 / 启停）、历史纠正建议；首次运行会把旧的 `vocab.txt` 自动迁移进来。词条作为 `final_prompt` / `prompt` 传给本地引擎，并注入润色提示词；别名会在输出文本中替换为正确写法。修改后下一次听写立即生效，无需重启；支持 CSV/TXT/JSON 导入和 CSV 导出
+- **菜单栏**：按状态显示「开始听写 / 结束并粘贴 / 取消整理」；最近结果点一条即复制；「粘贴上次结果 ⌃⌥V」；词典分组切换、添加词条、打开词典；麦克风子菜单；辅助功能与本地识别异常时在菜单里提示并提供操作
+- **历史窗口**：菜单「查看全部历史…」打开；识别失败保留录音可重试；编辑最终文本会生成词典建议；选中文字可「加入词典」
 - **润色**：OpenAI 兼容 `/chat/completions`（默认 OpenCode Go：`https://opencode.ai/inference/go/openai/v1`，模型 `deepseek-v4.1-flash`，Key 读 `OPENCODE_API_KEY`；请求自动带 `x-opencode-session` 路由头）
 - **粘贴**：purego 调 CGEvent 发送 ⌘V，保留原剪贴板（TransientType 标记），无辅助功能权限时退回复制
 - **取消**：录音/处理期间全局 `Esc`（`cancelHotkey`）或面板「取消」按钮，丢弃本次录音、不粘贴也不写历史
@@ -24,11 +26,13 @@
   "inputDevice": "",
   "hotkey": "alt+space",
   "cancelHotkey": "escape",
-  "vocabPath": "~/.config/echogo/vocab.txt"
+  "pasteLastHotkey": "ctrl+alt+v",
+  "vocabPath": "~/.config/echogo/vocab.txt",
+  "dictionaryPath": "~/.config/echogo/dictionary.json"
 }
 ```
 
-首次运行自动生成默认配置。运行时默认找 `~/Library/Application Support/EchoGo/runtime/bin/qwen3_asr_server`，模型默认找上述模型目录；可用 `asr.runtimeDir` / `asr.serverPath` / `asr.modelDir` 覆盖。
+首次运行自动生成默认配置；首次启动词典时读取旧 `vocab.txt` 迁移生成 `dictionary.json`。运行时默认找 `~/Library/Application Support/EchoGo/runtime/bin/qwen3_asr_server`，模型默认找上述模型目录；可用 `asr.runtimeDir` / `asr.serverPath` / `asr.modelDir` 覆盖。
 
 API Key 解析顺序：`llm.apiKey`（配置文件）→ 进程环境变量（如 `OPENCODE_API_KEY`）→ `~/.config/echogo/env` 里的同名变量。Finder / Raycast 启动的 GUI 应用拿不到 shell export，所以推荐把 key 写进 `~/.config/echogo/env`（0600，每行 `KEY=VALUE`，可用 `export KEY=VALUE` 和 `#` 注释），配置文件里保持 `"apiKey": ""`。
 

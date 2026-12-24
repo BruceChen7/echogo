@@ -32,13 +32,15 @@ type Config struct {
 	InputDevice            string    `json:"inputDevice"`
 	Hotkey                 string    `json:"hotkey"`
 	CancelHotkey           string    `json:"cancelHotkey"`
+	PasteLastHotkey        string    `json:"pasteLastHotkey"`
 	VocabPath              string    `json:"vocabPath"`
+	DictionaryPath         string    `json:"dictionaryPath"`
 	PasteRestoreDelayMs    int       `json:"pasteRestoreDelayMs"`
 	SilenceAutoStopSeconds int       `json:"silenceAutoStopSeconds"`
 }
 
 func Default() Config {
-	home, _ := os.UserHomeDir()
+	dir := Dir()
 	return Config{
 		ASR: ASRConfig{
 			Provider: "omni",
@@ -56,7 +58,9 @@ func Default() Config {
 		},
 		Hotkey:                 "alt+space",
 		CancelHotkey:           "escape",
-		VocabPath:              filepath.Join(home, ".config", "echogo", "vocab.txt"),
+		PasteLastHotkey:        "ctrl+alt+v",
+		VocabPath:              filepath.Join(dir, "vocab.txt"),
+		DictionaryPath:         filepath.Join(dir, "dictionary.json"),
 		PasteRestoreDelayMs:    150,
 		SilenceAutoStopSeconds: 60,
 	}
@@ -74,6 +78,49 @@ func Dir() string {
 }
 
 func Path() string { return filepath.Join(Dir(), "config.json") }
+
+func Save(path string, cfg Config) error {
+	if path == "" {
+		path = Path()
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	raw, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".config-*.tmp")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	if _, err := tmp.Write(append(raw, '\n')); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	if err := os.Rename(name, path); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	return nil
+}
 
 func HistoryPath() string { return filepath.Join(Dir(), "history", "entries.jsonl") }
 
@@ -136,8 +183,18 @@ func (c *Config) Normalize(home string) {
 	if c.CancelHotkey == "" {
 		c.CancelHotkey = "escape"
 	}
+	if c.PasteLastHotkey == "" {
+		c.PasteLastHotkey = "ctrl+alt+v"
+	}
 	if c.VocabPath == "" && home != "" {
 		c.VocabPath = filepath.Join(home, ".config", "echogo", "vocab.txt")
+	}
+	if c.DictionaryPath == "" {
+		if home != "" {
+			c.DictionaryPath = filepath.Join(home, ".config", "echogo", "dictionary.json")
+		} else {
+			c.DictionaryPath = filepath.Join(Dir(), "dictionary.json")
+		}
 	}
 	if c.PasteRestoreDelayMs < 80 {
 		c.PasteRestoreDelayMs = 80

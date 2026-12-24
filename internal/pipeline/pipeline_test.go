@@ -51,6 +51,39 @@ func TestProcessPolishesAndPastes(t *testing.T) {
 	}
 }
 
+func TestFinalizeAppliesToPolishedAndFallback(t *testing.T) {
+	pl := &fakePolisher{out: "用 k8s 部署"}
+	fin := func(s string) string { return strings.ReplaceAll(s, "k8s", "Kubernetes") }
+	p := Processor{Polisher: pl, LLMEnabled: true, HasLLMKey: true, MinCharsToPolish: 1, Finalize: fin}
+	res, err := p.FinishText(context.Background(), "原文")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Final != "用 Kubernetes 部署" || !res.Polished {
+		t.Errorf("final = %q polished=%v", res.Final, res.Polished)
+	}
+	fallback := Processor{Polisher: &fakePolisher{err: errors.New("boom")}, LLMEnabled: true, HasLLMKey: true, MinCharsToPolish: 1, Finalize: fin}
+	res, err = fallback.FinishText(context.Background(), "用 k8s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Final != "用 Kubernetes" || res.Warning == "" {
+		t.Errorf("fallback = %+v", res)
+	}
+	called := false
+	p2 := Processor{Finalize: fin, Paster: func(text string, _ int, _ time.Duration) (paste.Outcome, error) {
+		called = true
+		if text != "用 Kubernetes" {
+			t.Errorf("pasted = %q", text)
+		}
+		return paste.Pasted, nil
+	}}
+	res, err = p2.ProcessText(context.Background(), "用 k8s", 0)
+	if err != nil || !called || res.Final != "用 Kubernetes" {
+		t.Errorf("ProcessText final=%q called=%v err=%v", res.Final, called, err)
+	}
+}
+
 func TestProcessSkipsPolishForShortTextOrMissingKey(t *testing.T) {
 	pl := &fakePolisher{out: "不应该被调用"}
 	var gotText string
