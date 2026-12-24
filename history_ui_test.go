@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,6 +121,45 @@ func TestHistoryViewRetryRepasteDelete(t *testing.T) {
 	app.WaitFor("id:hist-delete-yes", 2*time.Second)
 	app.Press("id:hist-delete-yes")
 	app.WaitUntil(2*time.Second, func() bool { return len(history.List(historyPath)) == 0 })
+}
+
+func TestHistoryListPagination(t *testing.T) {
+	dir := t.TempDir()
+	cfg := testConfig(t, dir)
+	var ctl *Controller
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		ctl = newController(cx, cfg)
+		return ctl.historyView()
+	}, nsgotest.Size(900, 2000))
+	historyPath := filepath.Join(dir, "history", "entries.jsonl")
+	for i := 0; i < historyPageSize+10; i++ {
+		text := fmt.Sprintf("历史记录 %02d", i)
+		if err := history.Append(historyPath, history.Entry{
+			Time: fmt.Sprintf("2026-12-24T10:%02d:00+08:00", i), Raw: text, Final: text,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries := history.List(historyPath)
+	app.Post(func() { ctl.bumpHistory() })
+	app.WaitFor("id:hist-entry-"+entries[len(entries)-1].ID, 2*time.Second)
+	if !app.Exists("id:hist-entry-" + entries[10].ID) {
+		t.Error("last row of first page missing")
+	}
+	if app.Exists("id:hist-entry-" + entries[9].ID) {
+		t.Error("row beyond first page rendered before 显示更多")
+	}
+	app.WaitFor("id:hist-more", 2*time.Second)
+	app.Press("id:hist-more")
+	app.WaitFor("id:hist-entry-"+entries[0].ID, 2*time.Second)
+	if app.Exists("id:hist-more") {
+		t.Error("hist-more still shown after every match is visible")
+	}
+	app.Type("id:hist-search", "历史记录")
+	app.WaitFor("id:hist-more", 2*time.Second)
+	if app.Exists("id:hist-entry-" + entries[0].ID) {
+		t.Error("older rows stayed visible after a new search")
+	}
 }
 
 func TestUTF16Slice(t *testing.T) {

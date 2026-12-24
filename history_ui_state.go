@@ -20,7 +20,10 @@ type historyUIState struct {
 	Notice        string
 	Err           bool
 	ConfirmDelete bool
+	Limit         int
 }
+
+const historyPageSize = 20
 
 func (c *Controller) setHistUI(fn func(*historyUIState)) {
 	cur := c.histUI.Get()
@@ -82,15 +85,27 @@ func (c *Controller) openHistoryWindow() {
 	if c.app == nil {
 		return
 	}
+	if c.histWindow != nil && !c.histWindow.Closed() {
+		if !c.histWindow.Visible() && c.histUI.Get().Limit != 0 {
+			c.setHistUI(func(u *historyUIState) { u.Limit = 0 })
+		}
+		c.histWindow.Focus()
+		return
+	}
 	win := desktop.OpenWindow(c.app, desktop.WindowOptions{
 		Key:    "echogo-history",
 		Title:  "EchoGo · 历史",
 		Width:  900,
 		Height: 640,
 	}, func(*core.Scope) core.Node { return c.historyView() })
-	if win != nil {
-		c.histWindow = win
+	if win == nil {
+		return
 	}
+	c.histWindow = win
+	win.OnClosing(c.app, func(closing *desktop.WindowClosing) {
+		closing.Cancel()
+		win.Hide()
+	})
 }
 
 func (c *Controller) histSelect(id string) {

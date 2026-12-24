@@ -76,12 +76,24 @@ func (c *Controller) openDictionaryWindow() {
 	if c.app == nil {
 		return
 	}
-	desktop.OpenWindow(c.app, desktop.WindowOptions{
+	if c.dictWindow != nil && !c.dictWindow.Closed() {
+		c.dictWindow.Focus()
+		return
+	}
+	win := desktop.OpenWindow(c.app, desktop.WindowOptions{
 		Key:    "echogo-dictionary",
 		Title:  "EchoGo · 词典",
 		Width:  960,
 		Height: 680,
 	}, func(*core.Scope) core.Node { return c.dictView() })
+	if win == nil {
+		return
+	}
+	c.dictWindow = win
+	win.OnClosing(c.app, func(closing *desktop.WindowClosing) {
+		closing.Cancel()
+		win.Hide()
+	})
 }
 
 func (c *Controller) dictStartNew(term string) {
