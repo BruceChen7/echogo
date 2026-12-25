@@ -50,8 +50,11 @@ func TestOpenAIPolishSendsPromptAndParsesReply(t *testing.T) {
 	if got.Thinking == nil || got.Thinking.Type != "disabled" {
 		t.Errorf("thinking = %+v, want disabled", got.Thinking)
 	}
-	if !strings.Contains(got.Messages[0].Content, "SwiftPM") || !strings.Contains(got.Messages[1].Content, "<transcript>") {
-		t.Errorf("messages = %+v", got.Messages)
+	if !strings.Contains(got.Messages[0].Content, "## 6. 词典") || !strings.Contains(got.Messages[0].Content, "SwiftPM") {
+		t.Errorf("system message = %q", got.Messages[0].Content)
+	}
+	if got.Messages[1].Content != "<input>\n呃那个我用 SwiftPM 试试\n</input>" {
+		t.Errorf("user message = %q", got.Messages[1].Content)
 	}
 }
 
