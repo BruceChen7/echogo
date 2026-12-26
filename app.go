@@ -79,6 +79,8 @@ type Controller struct {
 	histRev        *core.Signal[int]
 	dictWindow     *desktop.Window
 	histWindow     *desktop.Window
+	panel          *desktop.Window
+	micOnce        sync.Once
 	copyFn         func(string) error
 	accessTrusted  func() bool
 	probeReadiness func() string
@@ -211,8 +213,6 @@ func newController(app *core.Scope, cfg config.Config) *Controller {
 	if loadErr != nil {
 		c.warn.Set("词典读取失败，已使用空词典：" + loadErr.Error())
 	}
-	c.refreshRecent()
-	c.refreshMicDevices()
 	c.refreshReadiness()
 	app.Cleanup(rt.Close)
 	return c
@@ -230,13 +230,6 @@ func App(app *core.Scope) {
 	desktop.SetShutdownMode(app, desktop.ShutdownOnExplicit)
 	c := NewController(app)
 
-	panel := desktop.OpenPanel(app, desktop.PanelOptions{
-		Width:      420,
-		Height:     380,
-		FitContent: true,
-		HideOnBlur: true,
-	}, c.panelView)
-
 	c.capsule = desktop.OpenPanel(app, desktop.PanelOptions{
 		Width:         pillWidth,
 		Height:        pillHeight,
@@ -250,7 +243,7 @@ func App(app *core.Scope) {
 		Tooltip: "EchoGo — 本地语音输入",
 		Width:   36,
 		View:    c.trayView,
-		Panel:   panel,
+		OnClick: c.togglePanel,
 		Menu:    c.trayMenu,
 	})
 
@@ -264,10 +257,39 @@ func App(app *core.Scope) {
 			c.warn.Set("粘贴上次快捷键 " + key + " 注册失败，可在菜单里操作")
 		}
 	}
-	stopDevices := microphone.WatchDevices(func() {
-		c.post(c.refreshMicDevices)
-	})
-	app.Cleanup(stopDevices)
+}
+
+func (c *Controller) togglePanel() {
+	if c.panel != nil && !c.panel.Closed() {
+		if c.panel.Visible() {
+			c.panel.Hide()
+			return
+		}
+		c.showPanel()
+		return
+	}
+	if c.app == nil {
+		return
+	}
+	c.panel = desktop.OpenPanel(c.app, desktop.PanelOptions{
+		Width:      420,
+		Height:     380,
+		FitContent: true,
+		HideOnBlur: true,
+	}, c.panelView)
+	c.showPanel()
+}
+
+func (c *Controller) showPanel() {
+	if c.panel == nil || c.panel.Closed() {
+		return
+	}
+	if bounds, ok := c.tray.ClickBounds(); ok {
+		if err := c.panel.ShowAt(bounds, core.PlaceBottom); err == nil {
+			return
+		}
+	}
+	c.panel.Show()
 }
 
 func (c *Controller) trayView(cx *core.Scope) core.Node {
