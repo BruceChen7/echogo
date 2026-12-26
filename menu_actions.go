@@ -43,6 +43,21 @@ func (c *Controller) refreshMicDevices() {
 	c.micDevices = append([]microphone.Device(nil), devs...)
 }
 
+func (c *Controller) ensureMicDevices() {
+	if c.micDevices != nil {
+		return
+	}
+	c.micOnce.Do(func() {
+		c.refreshMicDevices()
+		stop := microphone.WatchDevices(func() {
+			c.post(c.refreshMicDevices)
+		})
+		if c.app != nil {
+			c.app.Cleanup(stop)
+		}
+	})
+}
+
 func (c *Controller) defaultReadiness() string {
 	cfg := omni.Config{
 		RuntimeDir: c.cfg.ASR.RuntimeDir,
@@ -71,6 +86,12 @@ func (c *Controller) refreshRecent() {
 	c.recent = history.RecentResults(entries, 3, time.Now())
 }
 
+func (c *Controller) ensureRecent() {
+	if c.recent == nil {
+		c.refreshRecent()
+	}
+}
+
 func (c *Controller) setMicrophone(id string) {
 	c.inputMu.Lock()
 	c.inputDevice = id
@@ -85,6 +106,8 @@ func (c *Controller) setMicrophone(id string) {
 }
 
 func (c *Controller) menuState() menubar.State {
+	c.ensureMicDevices()
+	c.ensureRecent()
 	phase := c.phase.Get()
 	now := time.Now()
 	elapsed := ""
@@ -235,6 +258,7 @@ func (c *Controller) copyRecent(id string) {
 }
 
 func (c *Controller) pasteLastResult() {
+	c.ensureRecent()
 	if len(c.recent) == 0 {
 		c.status.Set("没有可粘贴的上次结果")
 		return
