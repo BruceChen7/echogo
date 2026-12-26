@@ -56,9 +56,10 @@ func TestMenuStateAndActions(t *testing.T) {
 		return ctl.panelView(cx)
 	})
 	historyPath := filepath.Join(dir, "history", "entries.jsonl")
+	now := time.Now()
 	for i, text := range []string{"最早的结果", "第二个结果", "第三个结果", "最新的结果"} {
 		_ = history.Append(historyPath, history.Entry{
-			Time:  time.Date(2026, 12, 24, 10, i, 0, 0, time.Local).Format(time.RFC3339),
+			Time:  time.Date(now.Year(), now.Month(), now.Day(), 10, i, 0, 0, time.Local).Format(time.RFC3339),
 			Final: text,
 		})
 	}
