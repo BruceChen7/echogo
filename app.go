@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo"
-	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -272,8 +271,8 @@ func (c *Controller) togglePanel() {
 		return
 	}
 	c.panel = desktop.OpenPanel(c.app, desktop.PanelOptions{
-		Width:      420,
-		Height:     380,
+		Width:      panelWidth,
+		Height:     panelMaxHeight,
 		FitContent: true,
 		HideOnBlur: true,
 	}, c.panelView)
@@ -309,61 +308,8 @@ func (c *Controller) trayMenu() []desktop.MenuItem {
 	return c.toDesktopMenu(menubar.Build(c.menuState()))
 }
 
-func (c *Controller) panelView(cx *core.Scope) core.Node {
-	return core.View{
-		Class: "flex-1 p-4 gap-3 bg-white dark:bg-neutral-900",
-		Children: []core.Node{
-			core.View{Class: "flex-row items-center gap-2", Children: []core.Node{
-				core.Icon{SVG: lucide.Mic(), Class: "size-5 text-black dark:text-white"},
-				core.Text{Class: "text-base font-semibold text-neutral-900 dark:text-white", Content: "EchoGo"},
-				core.Text{TestID: "phase", Class: "text-xs text-neutral-500 dark:text-neutral-400",
-					ContentFunc: func() string { return phaseLabel(c.phase.Get()) }},
-			}},
-			core.Text{TestID: "status", Class: "text-sm text-neutral-600 dark:text-neutral-300",
-				ContentFunc: func() string { return c.status.Get() }},
-			showIf(func() bool { return c.partial.Get() != "" && c.phase.Get() != phaseIdle },
-				core.Text{TestID: "live", Class: "text-sm text-neutral-900 dark:text-neutral-100",
-					ContentFunc: func() string { return c.partial.Get() }}),
-			core.Text{TestID: "last", Class: "text-sm text-neutral-900 dark:text-neutral-100",
-				ContentFunc: func() string {
-					if s := c.last.Get(); s != "" {
-						return s
-					}
-					return "尚无结果"
-				}},
-			showIf(func() bool { return c.warn.Get() != "" },
-				core.Text{TestID: "warn", Class: "text-xs text-orange-600 dark:text-orange-400",
-					ContentFunc: func() string { return c.warn.Get() }}),
-			core.View{Class: "flex-row flex-wrap gap-2", Children: []core.Node{
-				showIf(func() bool { return c.phase.Get() == phaseIdle }, c.button("开始录音", "start", c.Toggle)),
-				showIf(func() bool { return c.phase.Get() == phaseRecording }, c.button("结束录音", "stop", c.Toggle)),
-				showIf(func() bool { return c.phase.Get() == phaseProcessing },
-					core.Text{Class: "text-sm text-neutral-500 dark:text-neutral-400", Content: "本地识别中…"}),
-				showIf(func() bool { return c.phase.Get() != phaseIdle }, c.button("取消", "cancel", c.Cancel)),
-				c.button("复制上次", "copy", c.copyLast),
-				c.button("打开配置", "open-config", c.openConfig),
-				c.button("辅助功能权限", "accessibility", c.guideAccessibility),
-			}},
-			core.Text{Class: "text-xs text-neutral-500 dark:text-neutral-400",
-				Content: "快捷键 " + c.cfg.Hotkey + "：按一次开始，再按一次结束并粘贴 · " + c.cfg.CancelHotkey + " 取消"},
-		},
-	}
-}
-
 func showIf(when func() bool, node core.Node) core.Node {
 	return core.Show{When: when, Then: func(*core.Scope) core.Node { return node }}
-}
-
-func (c *Controller) button(label, testID string, onPress func()) core.Node {
-	return base.Button{
-		Label:   label,
-		TestID:  testID,
-		OnPress: func(core.PressEvent) { onPress() },
-		Class:   "px-3 py-1.5 rounded-md bg-neutral-200 active:bg-neutral-300 dark:bg-neutral-700 dark:active:bg-neutral-600",
-		Children: []core.Node{
-			core.Text{Class: "text-sm text-neutral-900 dark:text-white", Content: label},
-		},
-	}
 }
 
 func phaseLabel(phase string) string {
