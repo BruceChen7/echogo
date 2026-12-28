@@ -116,6 +116,7 @@ func (c *Controller) setMicrophone(id string) {
 		c.warn.Set("保存麦克风设置失败：" + err.Error())
 		return
 	}
+	c.cfg = cfg
 	c.status.Set("麦克风已切换")
 }
 

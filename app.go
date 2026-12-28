@@ -157,7 +157,7 @@ func newController(app *core.Scope, cfg config.Config) *Controller {
 		partial:       core.NewSignal(app, ""),
 		warn:          core.NewSignal(app, ""),
 		capsuleState:  core.NewSignal(app, capsuleState{}),
-		settingsUI:    core.NewSignal(app, settingsUIState{Selected: provider}),
+		settingsUI:    core.NewSignal(app, settingsUIState{Tab: settingsTabASR, Selected: provider}),
 		asrProvider:   provider,
 		dictRev:       core.NewSignal(app, 0),
 		dictUI: core.NewSignalFunc(app, dictUIState{Filter: "all"}, func(a, b dictUIState) bool {

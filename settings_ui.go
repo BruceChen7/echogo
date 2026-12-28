@@ -28,7 +28,7 @@ func (c *Controller) settingsView(cx *core.Scope) core.Node {
 			Color:      p.Text,
 		},
 		Children: []core.Node{
-			c.settingsSidebar(cx),
+			core.Dynamic(func(sc *core.Scope) core.Node { return c.settingsSidebar(sc) }),
 			core.View{
 				Style: core.Style{
 					FlexGrow: 1, MinWidth: core.Pt(0), Height: core.Pt(settingsHeight),
@@ -43,7 +43,9 @@ func (c *Controller) settingsView(cx *core.Scope) core.Node {
 
 func (c *Controller) settingsSidebar(cx *core.Scope) core.Node {
 	p := panelPaletteFor(cx.Dark())
-	item := func(label string, svg *core.SVG, active bool) core.Node {
+	activeTab := normalizeSettingsTab(c.settingsUI.Get().Tab)
+	item := func(tab, label string, svg *core.SVG) core.Node {
+		active := tab == activeTab
 		style := core.Style{
 			Direction: core.Row, AlignItems: core.AlignCenter, Gap: 9,
 			Padding:      core.Edges{Top: 8, Right: 9, Bottom: 8, Left: 9},
@@ -59,7 +61,12 @@ func (c *Controller) settingsSidebar(cx *core.Scope) core.Node {
 			style.Color = p.Text
 			iconColor = p.Accent
 		}
-		return core.View{
+		return base.Button{
+			TestID: "settings-tab-" + tab,
+			Label:  label,
+			OnPress: func(core.PressEvent) {
+				c.settingsSelectTab(tab)
+			},
 			Style: style,
 			Children: []core.Node{
 				core.Icon{SVG: svg, Style: core.Style{Width: core.Pt(15), Height: core.Pt(15), Color: iconColor}},
@@ -108,11 +115,11 @@ func (c *Controller) settingsSidebar(cx *core.Scope) core.Node {
 			core.View{
 				Style: core.Style{Direction: core.Column, Gap: 3},
 				Children: []core.Node{
-					item("通用", lucide.Settings(), false),
-					item("语音识别", lucide.Mic(), true),
-					item("润色", lucide.Sparkles(), false),
-					item("词典", lucide.BookOpen(), false),
-					item("历史", lucide.ClockArrowUp(), false),
+					item(settingsTabGeneral, "通用", lucide.Settings()),
+					item(settingsTabASR, "语音识别", lucide.Mic()),
+					item(settingsTabPolish, "润色", lucide.Sparkles()),
+					item(settingsTabDict, "词典", lucide.BookOpen()),
+					item(settingsTabHistory, "历史", lucide.ClockArrowUp()),
 				},
 			},
 			core.View{Style: core.Style{FlexGrow: 1}},
@@ -133,6 +140,21 @@ func (c *Controller) settingsSidebar(cx *core.Scope) core.Node {
 }
 
 func (c *Controller) settingsMain(cx *core.Scope) core.Node {
+	switch normalizeSettingsTab(c.settingsUI.Get().Tab) {
+	case settingsTabGeneral:
+		return c.settingsGeneralMain(cx)
+	case settingsTabPolish:
+		return c.settingsPolishMain(cx)
+	case settingsTabDict:
+		return c.settingsDictMain(cx)
+	case settingsTabHistory:
+		return c.settingsHistoryMain(cx)
+	default:
+		return c.settingsASRMain(cx)
+	}
+}
+
+func (c *Controller) settingsASRMain(cx *core.Scope) core.Node {
 	p := panelPaletteFor(cx.Dark())
 	ui := c.settingsUI.Get()
 	selectedTiny := normalizeASRProvider(ui.Selected) == config.ASRProviderTinyASR
@@ -167,6 +189,7 @@ func (c *Controller) settingsMain(cx *core.Scope) core.Node {
 	}
 
 	return core.View{
+		TestID: "settings-page-asr",
 		Style: core.Style{
 			Direction: core.Column, FlexGrow: 1, Height: core.Pt(settingsHeight),
 			Padding: core.Edges{Top: 26, Right: 30, Bottom: 20, Left: 30},
@@ -501,6 +524,36 @@ func (c *Controller) settingsFooterMeta(ui settingsUIState) (string, *core.SVG) 
 	return "识别在本机完成，不上传录音", lucide.Lock()
 }
 
+func settingsSecondaryButtonStyle(p panelPalette) core.Style {
+	return core.Style{
+		Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+		Height: core.Pt(34), Padding: core.Edges{Left: 14, Right: 14}, CornerRadius: 9,
+		BorderWidth: 1, BorderColor: p.ActionBorder, Background: p.ActionBg, Color: p.ActionText,
+		Hover: &core.Style{Background: p.ActionHoverBg, BorderColor: p.ActionHoverBorder, Color: p.ActionHoverText},
+	}
+}
+
+func settingsPrimaryButtonStyle(p panelPalette) core.Style {
+	return core.Style{
+		Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+		Height: core.Pt(34), Padding: core.Edges{Left: 14, Right: 14}, CornerRadius: 9,
+		BorderWidth: 1, BorderColor: p.CTABg, Background: p.CTABg, Color: p.CTAText,
+		Hover:   &core.Style{Background: p.CTAHover},
+		Shadows: []core.BoxShadow{{Offset: core.Point{Y: 4}, Blur: 12, Color: p.CTAShadow}},
+	}
+}
+
+func settingsButtonText(label, testID string) core.Node {
+	return core.Text{
+		TestID:  testID,
+		Content: label,
+		Style: core.Style{
+			FontSize: 12, LineHeight: 16, FontWeight: core.FontWeightSemibold,
+			WhiteSpace: core.WhiteSpaceNoWrap,
+		},
+	}
+}
+
 func (c *Controller) settingsActions(p panelPalette, ui settingsUIState) core.Node {
 	current := c.currentASRProvider()
 	selected := normalizeASRProvider(ui.Selected)
@@ -521,34 +574,13 @@ func (c *Controller) settingsActions(p panelPalette, ui settingsUIState) core.No
 		applyLabel = "完成"
 	}
 
-	secondaryStyle := core.Style{
-		Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
-		Height: core.Pt(34), Padding: core.Edges{Left: 14, Right: 14}, CornerRadius: 9,
-		BorderWidth: 1, BorderColor: p.ActionBorder, Background: p.ActionBg, Color: p.ActionText,
-		Hover: &core.Style{Background: p.ActionHoverBg, BorderColor: p.ActionHoverBorder, Color: p.ActionHoverText},
-	}
+	secondaryStyle := settingsSecondaryButtonStyle(p)
 	if ui.Busy {
 		secondaryStyle.Opacity = core.Alpha(0.5)
 	}
-	primaryStyle := core.Style{
-		Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
-		Height: core.Pt(34), Padding: core.Edges{Left: 14, Right: 14}, CornerRadius: 9,
-		BorderWidth: 1, BorderColor: p.CTABg, Background: p.CTABg, Color: p.CTAText,
-		Hover:   &core.Style{Background: p.CTAHover},
-		Shadows: []core.BoxShadow{{Offset: core.Point{Y: 4}, Blur: 12, Color: p.CTAShadow}},
-	}
+	primaryStyle := settingsPrimaryButtonStyle(p)
 	if ui.Busy {
 		primaryStyle.Opacity = core.Alpha(0.65)
-	}
-	btnText := func(label, testID string) core.Node {
-		return core.Text{
-			TestID:  testID,
-			Content: label,
-			Style: core.Style{
-				FontSize: 12, LineHeight: 16, FontWeight: core.FontWeightSemibold,
-				WhiteSpace: core.WhiteSpaceNoWrap,
-			},
-		}
 	}
 	return core.View{
 		Style: core.Style{Direction: core.Row, Gap: 8, AlignItems: core.AlignCenter, FlexShrink: core.NoShrink},
@@ -558,14 +590,14 @@ func (c *Controller) settingsActions(p panelPalette, ui settingsUIState) core.No
 				Disabled: func() bool { return c.settingsUI.Get().Busy },
 				OnPress:  func(core.PressEvent) { c.settingsCancel() },
 				Style:    secondaryStyle,
-				Children: []core.Node{btnText(cancelLabel, "settings-cancel-label")},
+				Children: []core.Node{settingsButtonText(cancelLabel, "settings-cancel-label")},
 			},
 			base.Button{
 				TestID: "settings-apply", Label: applyLabel,
 				Disabled: func() bool { return c.settingsUI.Get().Busy },
 				OnPress:  func(core.PressEvent) { c.settingsApply() },
 				Style:    primaryStyle,
-				Children: []core.Node{btnText(applyLabel, "settings-apply-label")},
+				Children: []core.Node{settingsButtonText(applyLabel, "settings-apply-label")},
 			},
 		},
 	}
