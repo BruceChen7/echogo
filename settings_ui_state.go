@@ -13,13 +13,31 @@ import (
 	"echogo/internal/tinyasr"
 )
 
+const (
+	settingsTabGeneral = "general"
+	settingsTabASR     = "asr"
+	settingsTabPolish  = "polish"
+	settingsTabDict    = "dict"
+	settingsTabHistory = "history"
+)
+
 type settingsUIState struct {
 	Rev      int
+	Tab      string
 	Selected string
 	Busy     bool
 	Progress float64
 	Notice   string
 	Err      bool
+}
+
+func normalizeSettingsTab(tab string) string {
+	switch tab {
+	case settingsTabGeneral, settingsTabASR, settingsTabPolish, settingsTabDict, settingsTabHistory:
+		return tab
+	default:
+		return settingsTabASR
+	}
 }
 
 func normalizeASRProvider(provider string) string {
@@ -93,6 +111,7 @@ func (c *Controller) openSettings() {
 
 func (c *Controller) resetSettingsSelection() {
 	c.setSettingsUI(func(u *settingsUIState) {
+		u.Tab = normalizeSettingsTab(u.Tab)
 		u.Selected = c.currentASRProvider()
 		u.Notice = ""
 		u.Err = false
@@ -103,6 +122,21 @@ func (c *Controller) hideSettingsWindow() {
 	if c.settingsWindow != nil {
 		c.settingsWindow.Hide()
 	}
+}
+
+func (c *Controller) settingsSelectTab(tab string) {
+	tab = normalizeSettingsTab(tab)
+	if tab == settingsTabGeneral {
+		c.ensureMicDevices()
+	}
+	if normalizeSettingsTab(c.settingsUI.Get().Tab) == tab {
+		return
+	}
+	c.setSettingsUI(func(u *settingsUIState) {
+		u.Tab = tab
+		u.Notice = ""
+		u.Err = false
+	})
 }
 
 func (c *Controller) settingsSelect(provider string) {
@@ -119,6 +153,10 @@ func (c *Controller) settingsSelect(provider string) {
 
 func (c *Controller) settingsCancel() {
 	ui := c.settingsUI.Get()
+	if normalizeSettingsTab(ui.Tab) != settingsTabASR {
+		c.hideSettingsWindow()
+		return
+	}
 	if ui.Busy {
 		return
 	}
@@ -136,6 +174,10 @@ func (c *Controller) settingsCancel() {
 
 func (c *Controller) settingsApply() {
 	ui := c.settingsUI.Get()
+	if normalizeSettingsTab(ui.Tab) != settingsTabASR {
+		c.hideSettingsWindow()
+		return
+	}
 	if ui.Busy {
 		return
 	}
@@ -218,6 +260,7 @@ func (c *Controller) applyASRProvider(provider string) {
 		})
 		return
 	}
+	c.cfg = cfg
 	c.setCurrentASRProvider(provider)
 	c.refreshReadiness()
 	if c.readiness != "" {
@@ -228,6 +271,30 @@ func (c *Controller) applyASRProvider(provider string) {
 	c.setSettingsUI(func(u *settingsUIState) {
 		u.Selected = provider
 		u.Notice = fmt.Sprintf("已切换到 %s，下次录音生效", asrEngineLabel(provider))
+		u.Err = false
+	})
+}
+
+func (c *Controller) settingsTogglePolish() {
+	cfg := c.cfg
+	cfg.LLM.Enabled = !cfg.LLM.Enabled
+	if err := config.Save(c.cfgPath, cfg); err != nil {
+		c.setSettingsUI(func(u *settingsUIState) {
+			u.Notice = "保存润色设置失败：" + err.Error()
+			u.Err = true
+		})
+		return
+	}
+	c.cfg = cfg
+	notice := "已开启润色"
+	if !cfg.LLM.Enabled {
+		notice = "已关闭润色，将直接输出识别原文"
+		c.warn.Set("已关闭 LLM 润色，将直接输出识别原文")
+	} else if strings.HasPrefix(c.warn.Get(), "已关闭 LLM 润色") {
+		c.warn.Set("")
+	}
+	c.setSettingsUI(func(u *settingsUIState) {
+		u.Notice = notice
 		u.Err = false
 	})
 }
