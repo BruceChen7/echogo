@@ -13,6 +13,7 @@ import (
 	"echogo/internal/menubar"
 	"echogo/internal/omni"
 	"echogo/internal/paste"
+	"echogo/internal/tinyasr"
 )
 
 func pasteLastKey(key string) string {
@@ -59,6 +60,19 @@ func (c *Controller) ensureMicDevices() {
 }
 
 func (c *Controller) defaultReadiness() string {
+	return c.readinessFor(c.currentASRProvider())
+}
+
+func (c *Controller) readinessFor(provider string) string {
+	if normalizeASRProvider(provider) == config.ASRProviderTinyASR {
+		if _, err := tinyasr.LocateHelper(); err != nil {
+			return "找不到 TinyASR 组件（运行 make tinyasr 安装）"
+		}
+		if !tinyasr.ModelsReady() {
+			return "TinyASR 中文模型尚未下载"
+		}
+		return ""
+	}
 	cfg := omni.Config{
 		RuntimeDir: c.cfg.ASR.RuntimeDir,
 		ServerPath: c.cfg.ASR.ServerPath,
@@ -216,7 +230,7 @@ func (c *Controller) runMenuAction(id string) {
 	case menubar.IDFixAccessibility:
 		c.guideAccessibility()
 	case menubar.IDOpenReadiness, menubar.IDOpenSettings:
-		c.openConfig()
+		c.openSettings()
 	case menubar.IDRecheckRuntime:
 		c.recheckReadiness()
 	default:

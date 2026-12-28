@@ -7,6 +7,11 @@ import (
 	"strings"
 )
 
+const (
+	ASRProviderOmni    = "omni"
+	ASRProviderTinyASR = "tinyasr"
+)
+
 type ASRConfig struct {
 	Provider   string `json:"provider"`
 	RuntimeDir string `json:"runtimeDir"`
@@ -43,7 +48,7 @@ func Default() Config {
 	dir := Dir()
 	return Config{
 		ASR: ASRConfig{
-			Provider: "omni",
+			Provider: ASRProviderOmni,
 			Language: "zh",
 		},
 		LLM: LLMConfig{
@@ -159,8 +164,11 @@ func homeDir() string {
 }
 
 func (c *Config) Normalize(home string) {
-	if c.ASR.Provider == "" {
-		c.ASR.Provider = "omni"
+	switch strings.ToLower(strings.TrimSpace(c.ASR.Provider)) {
+	case ASRProviderTinyASR, "tiny":
+		c.ASR.Provider = ASRProviderTinyASR
+	default:
+		c.ASR.Provider = ASRProviderOmni
 	}
 	if c.LLM.BaseURL == "" {
 		c.LLM.BaseURL = "https://opencode.ai/inference/go/openai/v1"

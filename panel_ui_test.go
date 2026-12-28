@@ -55,12 +55,12 @@ func TestPanelIdleContentAndLayout(t *testing.T) {
 	if !app.Exists("text:上次听写") {
 		t.Error("missing latest-result label")
 	}
-	for _, id := range []string{"start", "copy", "open-config", "accessibility"} {
+	for _, id := range []string{"start", "copy", "open-settings", "accessibility"} {
 		if !app.Exists("id:" + id) {
 			t.Errorf("missing button id:%s", id)
 		}
 	}
-	for _, text := range []string{"开始录音", "复制上次", "打开配置", "辅助功能权限", "F12", "Esc", "按一次开始，再按一次结束并粘贴"} {
+	for _, text := range []string{"开始录音", "复制上次", "打开设置", "辅助功能权限", "F12", "Esc", "按一次开始，再按一次结束并粘贴"} {
 		if !app.Exists("text:" + text) {
 			t.Errorf("missing text:%s", text)
 		}
@@ -75,7 +75,7 @@ func TestPanelIdleContentAndLayout(t *testing.T) {
 	if start.Size.Width != 380 || start.Size.Height != 56 {
 		t.Errorf("start button = %.0fx%.0f, want 380x56", start.Size.Width, start.Size.Height)
 	}
-	for _, id := range []string{"copy", "open-config", "accessibility"} {
+	for _, id := range []string{"copy", "open-settings", "accessibility"} {
 		bounds := app.Find("id:" + id).Bounds()
 		if bounds.Size.Height != 42 {
 			t.Errorf("%s height = %.0f, want 42", id, bounds.Size.Height)
@@ -99,7 +99,7 @@ func TestPanelKeepsFixedContentWidth(t *testing.T) {
 	if start.Size.Width != 380 || start.Size.Height != 56 {
 		t.Errorf("start button = %.0fx%.0f, want 380x56", start.Size.Width, start.Size.Height)
 	}
-	for _, id := range []string{"copy", "open-config", "accessibility"} {
+	for _, id := range []string{"copy", "open-settings", "accessibility"} {
 		bounds := app.Find("id:" + id).Bounds()
 		if bounds.Origin.X+bounds.Size.Width > 400 {
 			t.Errorf("%s overflows 420pt panel: %.0f..%.0f", id, bounds.Origin.X, bounds.Origin.X+bounds.Size.Width)

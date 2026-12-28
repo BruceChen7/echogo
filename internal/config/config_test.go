@@ -51,6 +51,21 @@ func TestLoadPartialOverrides(t *testing.T) {
 	}
 }
 
+func TestLoadNormalizesASRProvider(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ECHOGO_CONFIG_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"asr":{"provider":"Tiny"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ASR.Provider != ASRProviderTinyASR {
+		t.Errorf("provider = %q, want %q", cfg.ASR.Provider, ASRProviderTinyASR)
+	}
+}
+
 func TestLoadReportsMalformedJSON(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("ECHOGO_CONFIG_DIR", dir)
