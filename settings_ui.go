@@ -47,12 +47,13 @@ func (c *Controller) settingsSidebar(cx *core.Scope) core.Node {
 		style := core.Style{
 			Direction: core.Row, AlignItems: core.AlignCenter, Gap: 9,
 			Padding:      core.Edges{Top: 8, Right: 9, Bottom: 8, Left: 9},
-			CornerRadius: 9, BorderWidth: 1, BorderColor: 0,
+			CornerRadius: 9, BorderWidth: 0,
 			Color: p.Muted, Opacity: core.Alpha(0.55),
 		}
 		iconColor := p.Subtle
 		if active {
 			style.Background = p.CardBg
+			style.BorderWidth = 1
 			style.BorderColor = p.Accent.Faded(0.28)
 			style.Opacity = core.Alpha(1)
 			style.Color = p.Text
