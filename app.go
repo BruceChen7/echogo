@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
@@ -31,6 +30,7 @@ import (
 	"echogo/internal/paste"
 	"echogo/internal/pipeline"
 	"echogo/internal/polish"
+	"echogo/internal/tinyasr"
 	"echogo/internal/wav"
 )
 
@@ -63,43 +63,47 @@ type Controller struct {
 	cfgPath     string
 	historyPath string
 
-	dictStore      *dictstore.Store
-	dictRev        *core.Signal[int]
-	dictUI         *core.Signal[dictUIState]
-	dictQuery      *core.Signal[string]
-	dictTerm       *core.Signal[string]
-	dictAliases    *core.Signal[string]
-	dictContext    *core.Signal[string]
-	dictGroupName  *core.Signal[string]
-	histUI         *core.Signal[historyUIState]
-	histQuery      *core.Signal[string]
-	histDraft      *core.Signal[string]
-	histSelection  *core.Signal[string]
-	histRev        *core.Signal[int]
-	dictWindow     *desktop.Window
-	histWindow     *desktop.Window
-	panel          *desktop.Window
-	micOnce        sync.Once
-	copyFn         func(string) error
-	accessTrusted  func() bool
-	probeReadiness func() string
-	readiness      string
-	inputMu        sync.RWMutex
-	inputDevice    string
-	micDevices     []microphone.Device
-	recent         []history.Result
-	startedAt      time.Time
-	processingAt   time.Time
-	pickImport     func(done func(name string, data []byte, err error))
-	saveExport     func(name string, data []byte, done func(saved bool, path string, err error))
-	polisher       polish.Polisher
-	pasteFn        pipeline.Paster
-	authorize      func() error
-	capture        captureFunc
-	openLive       liveOpener
-	retryRecog     func(ctx context.Context, pcm []byte, opts omni.StreamOptions) (string, error)
-	runtime        *omni.Runtime
-	recordingFn    func() string
+	dictStore        *dictstore.Store
+	dictRev          *core.Signal[int]
+	dictUI           *core.Signal[dictUIState]
+	dictQuery        *core.Signal[string]
+	dictTerm         *core.Signal[string]
+	dictAliases      *core.Signal[string]
+	dictContext      *core.Signal[string]
+	dictGroupName    *core.Signal[string]
+	histUI           *core.Signal[historyUIState]
+	histQuery        *core.Signal[string]
+	histDraft        *core.Signal[string]
+	histSelection    *core.Signal[string]
+	histRev          *core.Signal[int]
+	dictWindow       *desktop.Window
+	histWindow       *desktop.Window
+	settingsWindow   *desktop.Window
+	panel            *desktop.Window
+	micOnce          sync.Once
+	copyFn           func(string) error
+	accessTrusted    func() bool
+	probeReadiness   func() string
+	readiness        string
+	inputMu          sync.RWMutex
+	inputDevice      string
+	micDevices       []microphone.Device
+	recent           []history.Result
+	startedAt        time.Time
+	processingAt     time.Time
+	pickImport       func(done func(name string, data []byte, err error))
+	saveExport       func(name string, data []byte, done func(saved bool, path string, err error))
+	polisher         polish.Polisher
+	pasteFn          pipeline.Paster
+	authorize        func() error
+	capture          captureFunc
+	openLive         liveOpener
+	retryRecog       func(ctx context.Context, pcm []byte, opts omni.StreamOptions) (string, error)
+	runtime          *omni.Runtime
+	recordingFn      func() string
+	asrMu            sync.RWMutex
+	asrProvider      string
+	ensureTinyModels func(ctx context.Context, progress func(float64)) error
 
 	phase        *core.Signal[string]
 	status       *core.Signal[string]
@@ -107,6 +111,7 @@ type Controller struct {
 	partial      *core.Signal[string]
 	warn         *core.Signal[string]
 	capsuleState *core.Signal[capsuleState]
+	settingsUI   *core.Signal[settingsUIState]
 
 	sessionID        int64
 	capsuleTimerStop func() bool
@@ -129,6 +134,7 @@ func NewController(app *core.Scope) *Controller {
 }
 
 func newController(app *core.Scope, cfg config.Config) *Controller {
+	provider := normalizeASRProvider(cfg.ASR.Provider)
 	llmKey := cfg.ResolvedLLMKey(nil)
 	rt := omni.NewRuntime(omni.Config{
 		RuntimeDir: cfg.ASR.RuntimeDir,
@@ -151,6 +157,8 @@ func newController(app *core.Scope, cfg config.Config) *Controller {
 		partial:       core.NewSignal(app, ""),
 		warn:          core.NewSignal(app, ""),
 		capsuleState:  core.NewSignal(app, capsuleState{}),
+		settingsUI:    core.NewSignal(app, settingsUIState{Selected: provider}),
+		asrProvider:   provider,
 		dictRev:       core.NewSignal(app, 0),
 		dictUI: core.NewSignalFunc(app, dictUIState{Filter: "all"}, func(a, b dictUIState) bool {
 			return a.Rev == b.Rev
@@ -185,9 +193,8 @@ func newController(app *core.Scope, cfg config.Config) *Controller {
 	c.capture = func(rate int, samples func([]int16)) (captureStream, error) {
 		return microphone.CaptureFrom(c.currentInputDevice(), rate, samples)
 	}
-	c.openLive = func(ctx context.Context, opts omni.StreamOptions) (liveSession, error) {
-		return rt.Open(ctx, opts)
-	}
+	c.openLive = c.openLiveDefault
+	c.retryRecog = c.defaultTranscribe
 	c.probeReadiness = c.defaultReadiness
 	c.copyFn = paste.Copy
 	c.pickImport = c.defaultPickImport
@@ -721,6 +728,20 @@ func (c *Controller) runSession(id int64, stopCh, cancelCh <-chan struct{}, ctx 
 	})
 }
 
+func (c *Controller) openLiveDefault(ctx context.Context, opts omni.StreamOptions) (liveSession, error) {
+	if c.currentASRProvider() == config.ASRProviderTinyASR {
+		return tinyasr.Open(ctx, tinyasr.Options{Language: opts.Language, Prompt: opts.Prompt})
+	}
+	return c.runtime.Open(ctx, opts)
+}
+
+func (c *Controller) defaultTranscribe(ctx context.Context, pcm []byte, opts omni.StreamOptions) (string, error) {
+	if c.currentASRProvider() == config.ASRProviderTinyASR {
+		return tinyasr.TranscribePCM(ctx, pcm, tinyasr.Options{Language: opts.Language, Prompt: opts.Prompt})
+	}
+	return c.runtime.Transcribe(ctx, pcm, opts)
+}
+
 func (c *Controller) post(fn func()) { c.app.Post(fn) }
 
 func (c *Controller) retryEntry(ctx context.Context, id string) (history.Entry, error) {
@@ -833,10 +854,6 @@ func (c *Controller) copyLast() {
 		}
 	}()
 	c.status.Set("已复制上次结果")
-}
-
-func (c *Controller) openConfig() {
-	go func() { _ = exec.Command("open", "-t", c.cfgPath).Run() }()
 }
 
 func (c *Controller) guideAccessibility() {

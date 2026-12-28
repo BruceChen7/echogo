@@ -788,7 +788,7 @@ func (c *Controller) panelActions(cx *core.Scope) core.Node {
 		},
 		Children: []core.Node{
 			c.panelActionButton(cx, "copy", "复制上次", lucide.Copy(), c.copyLast),
-			c.panelActionButton(cx, "open-config", "打开配置", lucide.Settings(), c.openConfig),
+			c.panelActionButton(cx, "open-settings", "打开设置", lucide.Settings(), c.openSettings),
 			c.panelActionButton(cx, "accessibility", "辅助功能权限", lucide.Accessibility(), c.guideAccessibility),
 		},
 	}

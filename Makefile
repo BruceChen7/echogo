@@ -7,9 +7,13 @@ REAL_WAV ?= /tmp/say.wav
 RUNTIME_DIR := $(HOME)/Library/Application Support/EchoGo/runtime/bin
 VOXT_OMNI ?= /Applications/Voxt.app/Contents/Resources/omni/bin
 
+TINYASR_REV := 39021c5372df3d311c9968583c60331e03ab097b
+TINYASR_SRC ?= $(HOME)/.cache/echogo/tinyasr-src
+TINYASR_DIR := $(HOME)/Library/Application Support/EchoGo/tinyasr
+
 CERT_NAME := EchoGo Dev
 
-.PHONY: deps runtime cert check test real-test build deploy run restart clean
+.PHONY: deps runtime tinyasr cert check test real-test build deploy run restart clean
 
 deps:
 	mise install
@@ -23,6 +27,14 @@ runtime:
 		cp -f "$(VOXT_OMNI)/qwen3_asr_server" "$(VOXT_OMNI)/libmlx.dylib" "$(VOXT_OMNI)/libjaccl.dylib" "$(VOXT_OMNI)/mlx.metallib" "$(VOXT_OMNI)"/libsoxr*.dylib "$(RUNTIME_DIR)/"; \
 		echo "installed MLX runtime to $(RUNTIME_DIR)"; \
 	fi
+
+tinyasr:
+	@if [ ! -d "$(TINYASR_SRC)/.git" ]; then git clone https://github.com/dkaraush/tinyasr "$(TINYASR_SRC)"; fi
+	cd "$(TINYASR_SRC)" && git fetch origin && git checkout --detach "$(TINYASR_REV)"
+	cd "$(TINYASR_SRC)" && cargo build --release --features c-api
+	mkdir -p "$(TINYASR_DIR)/bin"
+	clang -O2 -I "$(TINYASR_SRC)/include" native/tinyasr/helper.c "$(TINYASR_SRC)/target/release/libtinyasr.a" -o "$(TINYASR_DIR)/bin/tinyasr-helper"
+	echo "installed TinyASR helper to $(TINYASR_DIR)/bin/tinyasr-helper"
 
 cert:
 	@if security find-identity -v -p codesigning | grep -q "$(CERT_NAME)"; then \
