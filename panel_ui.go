@@ -209,7 +209,7 @@ func (c *Controller) panelView(cx *core.Scope) core.Node {
 		StyleFunc: panelStyleFunc(cx, func(p panelPalette) core.Style {
 			return core.Style{
 				Direction:  core.Column,
-				Width:      core.Pct(100),
+				Width:      core.Pt(panelWidth),
 				MinHeight:  core.Pt(panelMinHeight),
 				Padding:    core.Edges{Top: 22, Right: 20, Bottom: 16, Left: 20},
 				Background: p.PanelBg,

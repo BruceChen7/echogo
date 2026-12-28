@@ -86,6 +86,27 @@ func TestPanelIdleContentAndLayout(t *testing.T) {
 	}
 }
 
+func TestPanelKeepsFixedContentWidth(t *testing.T) {
+	dir := t.TempDir()
+	cfg := testConfig(t, dir)
+	cfg.LLM.Enabled = true
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		ctl := newController(cx, cfg)
+		return ctl.panelView(cx)
+	}, nsgotest.Size(320, 480), nsgotest.Environment(core.Environment{Idiom: core.IdiomDesktop}))
+
+	start := app.Find("id:start").Bounds()
+	if start.Size.Width != 380 || start.Size.Height != 56 {
+		t.Errorf("start button = %.0fx%.0f, want 380x56", start.Size.Width, start.Size.Height)
+	}
+	for _, id := range []string{"copy", "open-config", "accessibility"} {
+		bounds := app.Find("id:" + id).Bounds()
+		if bounds.Origin.X+bounds.Size.Width > 400 {
+			t.Errorf("%s overflows 420pt panel: %.0f..%.0f", id, bounds.Origin.X, bounds.Origin.X+bounds.Size.Width)
+		}
+	}
+}
+
 func TestPanelActiveStatesAndCancel(t *testing.T) {
 	dir := t.TempDir()
 	cfg := testConfig(t, dir)
