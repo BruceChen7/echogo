@@ -51,6 +51,36 @@ func TestProcessPolishesAndPastes(t *testing.T) {
 	}
 }
 
+func TestPrePolishRunsBeforeLLMAndFinalizeAfter(t *testing.T) {
+	pl := &fakePolisher{out: "LLM 输出"}
+	p := Processor{
+		Polisher: pl, LLMEnabled: true, HasLLMKey: true, MinCharsToPolish: 1,
+		PrePolish: func(s string) string { return strings.ReplaceAll(s, "k8s", "Kubernetes") },
+		Finalize:  func(s string) string { return strings.ReplaceAll(s, "LLM", "Final") },
+	}
+	res, err := p.FinishText(context.Background(), "用 k8s 部署")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pl.got != "用 Kubernetes 部署" {
+		t.Errorf("polisher got %q", pl.got)
+	}
+	if res.Raw != "用 k8s 部署" || res.Final != "Final 输出" {
+		t.Errorf("result = %+v", res)
+	}
+	off := Processor{
+		PrePolish: func(s string) string { return strings.ReplaceAll(s, "k8s", "Kubernetes") },
+		Finalize:  func(s string) string { return strings.ReplaceAll(s, "Kubernetes", "K8S-FINAL") },
+	}
+	res, err = off.FinishText(context.Background(), "用 k8s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Final != "用 K8S-FINAL" || res.Raw != "用 k8s" {
+		t.Errorf("pre-replace fallback = %+v", res)
+	}
+}
+
 func TestFinalizeAppliesToPolishedAndFallback(t *testing.T) {
 	pl := &fakePolisher{out: "用 k8s 部署"}
 	fin := func(s string) string { return strings.ReplaceAll(s, "k8s", "Kubernetes") }

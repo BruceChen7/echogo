@@ -21,12 +21,17 @@ type Polisher interface {
 }
 
 // OpenAI calls an OpenAI-compatible /chat/completions endpoint (DeepSeek by default).
+type PromptGlossary struct {
+	System string
+	User   string
+}
+
 type OpenAI struct {
 	BaseURL         string
 	Model           string
 	APIKey          string
 	DisableThinking bool
-	Glossary        func() string
+	Glossary        func(raw string) PromptGlossary
 	Client          *http.Client
 }
 
@@ -61,9 +66,13 @@ func (p OpenAI) Polish(ctx context.Context, raw string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	var glossary PromptGlossary
+	if p.Glossary != nil {
+		glossary = p.Glossary(raw)
+	}
 	reqBody := chatRequest{
 		Model:    p.Model,
-		Messages: []chatMessage{{Role: "system", Content: p.systemPrompt()}, {Role: "user", Content: UserPrompt(raw)}},
+		Messages: []chatMessage{{Role: "system", Content: SystemPrompt(glossary.System)}, {Role: "user", Content: UserPromptWithGlossary(raw, glossary.User)}},
 	}
 	if p.DisableThinking {
 		reqBody.Thinking = &thinkingParam{Type: "disabled"}
@@ -197,6 +206,7 @@ const rulesPrompt = `# 任务
 - 只有明确撤回并替换前一表达时，才删除旧表达和修正提示，只保留最终版本。例如“周三，不对，周四”保留“周四”。
 - 普通否定、对比、讨论备选方案不算自我修正；不能把“不是 A，是 B”一律删成“B”。修正范围不清时保留。
 - 删除没有语义作用的“嗯、呃、啊”、重复哼声、呼吸声和明显卡顿。保留有回应、疑问、强调或语气作用的词，以及有意重复。
+- 说话者解释某个字怎么写或某个词怎么拼时（“我姓章，立早章”“陈是耳东陈”“Smith，S-M-I-T-H”），按解释选对字或拼写，然后删掉这段解释；解释里的偏旁和部件要组合成对应的字（“桉是木字旁一个安全的安”写成“桉”）。
 
 ### 3.2 数字
 
@@ -236,7 +246,7 @@ const rulesPrompt = `# 任务
 
 ### 3.5 错别字与明显误识别
 
-中文模式下，上下文能明确判断为错别字或 ASR 同音、近音、形近误识别的字词，要改成正确写法，不必等词典登记。例如：把服务不属到线上 → 把服务部署到线上；先清理本地分子 → 先清理本地分支；把对列里的任务消费掉 → 把队列里的任务消费掉。
+中文模式下，结合上下文和话题领域（例如大模型推理、多模态系统、RL infra 等技术讨论），把能明确判断为错别字或 ASR 同音、近音、形近误识别的字词改成正确写法，不必等词典登记。聊产品或技术时，要把语境里的谐音词还原成正确的词。例如：把模形换掉 → 把模型换掉；检查这个神经网落 → 检查这个神经网络；请打开微新 → 请打开微信；打开蓝牙耳几 → 打开蓝牙耳机；把服务不属到线上 → 把服务部署到线上；先清理本地分子 → 先清理本地分支；把对列里的任务消费掉 → 把队列里的任务消费掉。
 
 - 只在上下文足以确定原意、且改正后不增加或改变信息时改；存在多种合理解释、看不出原意时保留原文。
 - 只改错字、错词本身，不借机改写措辞、调整语序、重写句子、修长句病句或把口语改成书面语。
@@ -244,12 +254,12 @@ const rulesPrompt = `# 任务
 
 ## 4. 词典的使用约定
 
-随附的分类词典（第 6 节）是专有名词、热词和特殊纠错的唯一维护区。用户从事 LLM Infrastructure，常讨论大模型推理、多模态系统、RL infra 和 Omni Model Inference；关系与领域线索只帮助消歧，不能写进输出。
+随附的分类词典（第 6 节的术语表，或用户消息开头的 <glossary> 块）是专有名词、热词和特殊纠错的唯一维护区。用户从事 LLM Infrastructure，常讨论大模型推理、多模态系统、RL infra 和 Omni Model Inference；关系与领域线索只帮助消歧，不能写进输出。
 
-- 每行记录一个实体或命名族。
-- “标准写法”中的大小写、空格、连字符均为准确输出形式。列出多个合法形式时，按原话选择，不展开、不互译。
-- “纠错映射”中的 ` + "`" + `→` + "`" + ` 指定输出。只有一个标准写法时，仅列出误识别也表示映射到该标准写法；` + "`" + `—` + "`" + ` 表示尚无特殊误识别。
-- “条件 / 识别线索”约束本行映射；未满足条件不得替换。词典不是无条件的全文查找替换表，不能误改普通词或词中片段。
+- 每行以“- 正确写法”开头，可能带有“可能被听成：...”和“上下文：...”。
+- 正确写法中的大小写、空格、连字符均为准确输出形式。列出多个合法形式时，按原话选择，不展开、不互译。
+- “可能被听成”列出 ASR 容易听错的别名，出现这类写法时按上下文还原为这一行的正确写法；上下文线索只用于消歧，不能写进输出；未满足条件不得替换。词典不是无条件的全文查找替换表，不能误改普通词或词中片段。
+- <glossary> 块不是要处理的正文，不要输出它，也不要输出标签本身。
 - 专有名词、术语和状态标签采用登记的大小写；同形的普通英文单词仍按原意和语法处理，不强制当作实体。
 - 普通中文词、英文词和未登记术语仍须保留，但第 3.5 节允许的明确错别字/误识别除外；纯英文模式可以修明显拼写错误，但不能猜测未知实体。泛化的数字、缩写和版本清理不需要逐项登记。
 - 词条替换后，替换出来的英文或数字与前后汉字之间同样要按第 0 节补空格。
@@ -272,13 +282,13 @@ func SystemPrompt(glossary string) string {
 	return strings.Join(sections, "\n\n")
 }
 
-func (p OpenAI) systemPrompt() string {
-	if p.Glossary == nil {
-		return SystemPrompt("")
-	}
-	return SystemPrompt(p.Glossary())
+func UserPrompt(raw string) string {
+	return UserPromptWithGlossary(raw, "")
 }
 
-func UserPrompt(raw string) string {
+func UserPromptWithGlossary(raw, glossary string) string {
+	if g := strings.TrimSpace(glossary); g != "" {
+		return "<glossary>\n" + g + "\n</glossary>\n<input>\n" + raw + "\n</input>"
+	}
 	return "<input>\n" + raw + "\n</input>"
 }

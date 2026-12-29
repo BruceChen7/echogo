@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -377,6 +378,174 @@ func TestLocateServerAndModel(t *testing.T) {
 	if _, err := LocateModel(Config{ModelsRoot: filepath.Join(dir, "empty")}); !errors.Is(err, ErrModelMissing) {
 		t.Errorf("missing model err = %v", err)
 	}
+}
+
+func TestStreamPrefersOfflineFinalAndFallsBackToLive(t *testing.T) {
+	run := func(t *testing.T, httpStatus int, offline string) (text string, done bool) {
+		t.Helper()
+		var mu sync.Mutex
+		mux := http.NewServeMux()
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+		mux.HandleFunc("/v1/realtime", func(w http.ResponseWriter, r *http.Request) {
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.CloseNow()
+			ctx := context.Background()
+			if _, _, err := conn.Read(ctx); err != nil {
+				return
+			}
+			_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"transcription_session.updated","session_id":"s"}`))
+			for {
+				_, data, err := conn.Read(ctx)
+				if err != nil {
+					return
+				}
+				if strings.Contains(string(data), "transcription.done") {
+					mu.Lock()
+					done = true
+					mu.Unlock()
+					_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"transcription.completed","text":"实时结果"}`))
+				}
+			}
+		})
+		mux.HandleFunc("/v1/audio/transcriptions", func(w http.ResponseWriter, r *http.Request) {
+			if httpStatus != http.StatusOK {
+				w.WriteHeader(httpStatus)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: {\"type\":\"transcript.text.done\",\"text\":%q}\n\n", offline)
+			fmt.Fprint(w, "data: [DONE]\n\n")
+		})
+		s, err := dialStream(context.Background(), endpointOf(t, srv), StreamOptions{Language: "zh"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Send(make([]byte, 640)); err != nil {
+			t.Fatal(err)
+		}
+		text, err = s.Finish(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return text, done
+	}
+	if text, done := run(t, http.StatusOK, "离线结果"); text != "离线结果" || done {
+		t.Errorf("offline final: text=%q liveDone=%v", text, done)
+	}
+	if text, done := run(t, http.StatusInternalServerError, ""); text != "实时结果" || !done {
+		t.Errorf("live fallback: text=%q liveDone=%v", text, done)
+	}
+}
+
+func TestEchoTail(t *testing.T) {
+	terms := []string{"Voxt", "Omni", "SGLang"}
+	cases := []struct {
+		text    string
+		wantCut bool
+		found   int
+		certain bool
+	}{
+		{"今天聊到很晚。Voxt，Omni，SGLang。", true, 3, true},
+		{"Voxt、Omni", true, 2, true},
+		{"今天聊到很晚。Omni，Voxt。", true, 2, false},
+		{"我们用 Omni。", false, 0, false},
+		{"我说三个词：Voxt，Omni，SGLang。", false, 0, false},
+		{"今天聊到很晚。Omni。", true, 1, false},
+		{"普通的一句话。", false, 0, false},
+	}
+	for _, c := range cases {
+		cut, found, certain := echoTail(c.text, terms, false)
+		if (cut >= 0) != c.wantCut || len(found) != c.found || (c.wantCut && certain != c.certain) {
+			t.Errorf("echoTail(%q) = cut %d found %v certain %v", c.text, cut, found, certain)
+		}
+	}
+}
+
+func TestTranscribePCMEchoGuard(t *testing.T) {
+	serve := func(t *testing.T, handle func(prompt string) (string, int)) (*httptest.Server, *atomic.Int32, *[]string) {
+		t.Helper()
+		var calls atomic.Int32
+		var prompts []string
+		var mu sync.Mutex
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/audio/transcriptions" {
+				http.NotFound(w, r)
+				return
+			}
+			_ = r.ParseMultipartForm(8 << 20)
+			prompt := r.FormValue("prompt")
+			calls.Add(1)
+			mu.Lock()
+			prompts = append(prompts, prompt)
+			mu.Unlock()
+			text, status := handle(prompt)
+			if status != http.StatusOK {
+				w.WriteHeader(status)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: {\"type\":\"transcript.text.done\",\"text\":%q}\n\n", text)
+			fmt.Fprint(w, "data: [DONE]\n\n")
+		}))
+		t.Cleanup(srv.Close)
+		return srv, &calls, &prompts
+	}
+	ctx := context.Background()
+	terms := "Voxt\nOmni\nSGLang"
+
+	t.Run("drops echoed tail after speech", func(t *testing.T) {
+		srv, calls, prompts := serve(t, func(prompt string) (string, int) {
+			if prompt == "" {
+				return "我们今天讨论模型。", http.StatusOK
+			}
+			return "我们今天讨论模型。Voxt，Omni，SGLang。", http.StatusOK
+		})
+		got, err := transcribePCM(ctx, endpointOf(t, srv), make([]byte, 640), "zh", terms)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != "我们今天讨论模型。" {
+			t.Errorf("text = %q", got)
+		}
+		if calls.Load() != 2 || len(*prompts) != 2 || (*prompts)[1] != "" {
+			t.Errorf("calls=%d prompts=%q", calls.Load(), *prompts)
+		}
+	})
+
+	t.Run("drops certain echo when plain fails", func(t *testing.T) {
+		srv, _, _ := serve(t, func(prompt string) (string, int) {
+			if prompt == "" {
+				return "", http.StatusInternalServerError
+			}
+			return "嗯。Voxt，Omni，SGLang。", http.StatusOK
+		})
+		got, err := transcribePCM(ctx, endpointOf(t, srv), make([]byte, 640), "zh", terms)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != "嗯。" {
+			t.Errorf("text = %q", got)
+		}
+	})
+
+	t.Run("keeps real terms and does not re-request", func(t *testing.T) {
+		srv, calls, _ := serve(t, func(prompt string) (string, int) {
+			return "我们用 Omni。", http.StatusOK
+		})
+		got, err := transcribePCM(ctx, endpointOf(t, srv), make([]byte, 640), "zh", terms)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != "我们用 Omni。" || calls.Load() != 1 {
+			t.Errorf("text=%q calls=%d", got, calls.Load())
+		}
+	})
 }
 
 func TestNormalizeLang(t *testing.T) {
