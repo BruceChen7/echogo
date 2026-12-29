@@ -19,6 +19,7 @@ type Recognizer func(ctx context.Context) (string, error)
 type Processor struct {
 	Polisher         polish.Polisher
 	Paster           Paster
+	PrePolish        func(string) string
 	Finalize         func(string) string
 	LLMEnabled       bool
 	HasLLMKey        bool
@@ -49,13 +50,17 @@ func (p Processor) FinishText(ctx context.Context, raw string) (Result, error) {
 		return Result{}, err
 	}
 	raw = strings.TrimSpace(raw)
-	final := raw
+	prepared := raw
+	if p.PrePolish != nil {
+		prepared = strings.TrimSpace(p.PrePolish(prepared))
+	}
+	final := prepared
 	res := Result{Raw: raw}
 	if p.LLMEnabled {
 		if !p.HasLLMKey {
 			res.Warning = "未配置 LLM Key，已输出原文"
-		} else if utf8.RuneCountInString(raw) >= p.MinCharsToPolish && p.Polisher != nil {
-			out, err := p.Polisher.Polish(ctx, raw)
+		} else if utf8.RuneCountInString(prepared) >= p.MinCharsToPolish && p.Polisher != nil {
+			out, err := p.Polisher.Polish(ctx, prepared)
 			if err != nil {
 				res.Warning = "润色失败，已输出原文"
 			} else if text := strings.TrimSpace(out); text != "" {

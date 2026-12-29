@@ -204,12 +204,13 @@ func newController(app *core.Scope, cfg config.Config) *Controller {
 		Model:           cfg.LLM.Model,
 		APIKey:          llmKey,
 		DisableThinking: cfg.LLM.DisableThinking,
-		Glossary: func() string {
+		Glossary: func(raw string) polish.PromptGlossary {
 			if c.dictStore == nil {
-				return ""
+				return polish.PromptGlossary{}
 			}
 			snap := c.dictStore.Snapshot()
-			return dict.PolishPrompt(snap, snap.ActiveGroupID)
+			system, user := dict.PolishGlossary(snap, snap.ActiveGroupID, raw)
+			return polish.PromptGlossary{System: system, User: user}
 		},
 		Client: &http.Client{Timeout: time.Duration(cfg.LLM.TimeoutSeconds) * time.Second},
 	}
@@ -473,7 +474,7 @@ func (c *Controller) runSession(id int64, stopCh, cancelCh <-chan struct{}, ctx 
 	}
 	liveCh := make(chan openResult, 1)
 	snap := c.dictStore.Snapshot()
-	prompt := dict.RecognitionHint(snap, snap.ActiveGroupID)
+	prompt := c.recognitionHint(snap)
 	go func() {
 		s, err := c.openLive(ctx, omni.StreamOptions{
 			Language: c.cfg.ASR.Language,
@@ -665,6 +666,10 @@ func (c *Controller) runSession(id int64, stopCh, cancelCh <-chan struct{}, ctx 
 	proc := pipeline.Processor{
 		Polisher: c.polisher,
 		Paster:   c.pasteFn,
+		PrePolish: func(text string) string {
+			snap := c.dictStore.Snapshot()
+			return dict.Replace(text, snap, snap.ActiveGroupID)
+		},
 		Finalize: func(text string) string {
 			snap := c.dictStore.Snapshot()
 			return dict.Replace(text, snap, snap.ActiveGroupID)
@@ -728,6 +733,13 @@ func (c *Controller) runSession(id int64, stopCh, cancelCh <-chan struct{}, ctx 
 	})
 }
 
+func (c *Controller) recognitionHint(snap dict.File) string {
+	if c.currentASRProvider() == config.ASRProviderTinyASR {
+		return dict.RecognitionHintLimit(snap, snap.ActiveGroupID, dict.TinyASRMaxTerms, dict.TinyASRMaxHintChars)
+	}
+	return dict.RecognitionHint(snap, snap.ActiveGroupID)
+}
+
 func (c *Controller) openLiveDefault(ctx context.Context, opts omni.StreamOptions) (liveSession, error) {
 	if c.currentASRProvider() == config.ASRProviderTinyASR {
 		return tinyasr.Open(ctx, tinyasr.Options{Language: opts.Language, Prompt: opts.Prompt})
@@ -762,7 +774,7 @@ func (c *Controller) retryEntry(ctx context.Context, id string) (history.Entry, 
 	snap := c.dictStore.Snapshot()
 	raw, err := c.retryRecog(ctx, pcm, omni.StreamOptions{
 		Language: c.cfg.ASR.Language,
-		Prompt:   dict.RecognitionHint(snap, snap.ActiveGroupID),
+		Prompt:   c.recognitionHint(snap),
 	})
 	if err != nil {
 		return history.Entry{}, err
@@ -773,6 +785,10 @@ func (c *Controller) retryEntry(ctx context.Context, id string) (history.Entry, 
 	}
 	proc := pipeline.Processor{
 		Polisher: c.polisher,
+		PrePolish: func(text string) string {
+			snap := c.dictStore.Snapshot()
+			return dict.Replace(text, snap, snap.ActiveGroupID)
+		},
 		Finalize: func(text string) string {
 			snap := c.dictStore.Snapshot()
 			return dict.Replace(text, snap, snap.ActiveGroupID)

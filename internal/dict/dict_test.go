@@ -24,10 +24,13 @@ func TestFromVocabAndPrompts(t *testing.T) {
 	if got := RecognitionHint(f, DefaultGroupID); got != "SwiftPM\nKubernetes\nSwift\n正确词" {
 		t.Errorf("hint = %q", got)
 	}
-	pp := PolishPrompt(f, DefaultGroupID)
-	for _, want := range []string{"SwiftPM", "K8S -> Kubernetes", "Swfit -> Swift", "错词 -> 正确词"} {
-		if !strings.Contains(pp, want) {
-			t.Errorf("polish prompt missing %q: %q", want, pp)
+	sys, user := PolishGlossary(f, DefaultGroupID, "")
+	if user != "" {
+		t.Errorf("small dictionary user glossary = %q", user)
+	}
+	for _, want := range []string{"- SwiftPM", "- Kubernetes（可能被听成：K8S）", "- Swift（可能被听成：Swfit）", "- 正确词（可能被听成：错词）"} {
+		if !strings.Contains(sys, want) {
+			t.Errorf("polish glossary missing %q: %q", want, sys)
 		}
 	}
 }
@@ -50,12 +53,9 @@ func TestValidateBudgetAndWeightOrdering(t *testing.T) {
 	if got := RecognitionHint(f, DefaultGroupID); got != "high\nmid\nlow" {
 		t.Errorf("hint order = %q", got)
 	}
-	if pp := PolishPrompt(f, DefaultGroupID); !strings.Contains(pp, "高") || !strings.Contains(pp, "上下文：high：让模型注意的上下文") {
-		_ = pp
-	}
-	pp := PolishPrompt(f, DefaultGroupID)
-	if !strings.Contains(pp, "high：让模型注意的上下文") || strings.Contains(pp, "off") {
-		t.Errorf("polish prompt = %q", pp)
+	sys, user := PolishGlossary(f, DefaultGroupID, "")
+	if user != "" || !strings.Contains(sys, "- high（上下文：让模型注意的上下文）") || !strings.Contains(sys, "- mid") || strings.Contains(sys, "off") {
+		t.Errorf("polish glossary sys=%q user=%q", sys, user)
 	}
 	b := GroupBudget(f, DefaultGroupID)
 	if b.Entries != 4 || b.Over {
@@ -81,6 +81,51 @@ func TestValidateBudgetAndWeightOrdering(t *testing.T) {
 		t.Errorf("over entries should fail")
 	} else if !errors.As(err, &be) {
 		t.Errorf("want BudgetError, got %T %v", err, err)
+	}
+}
+
+func TestRecognitionHintLimitAndOrdering(t *testing.T) {
+	f := NewFile(baseTime)
+	for i, name := range []string{"old", "mid", "new"} {
+		e, err := AddEntry(&f, Entry{Term: name, Weight: 3, Enabled: true}, baseTime.Add(time.Duration(i)*time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Entries[len(f.Entries)-1] = e
+	}
+	if got := RecognitionHint(f, DefaultGroupID); got != "new\nmid\nold" {
+		t.Errorf("recency order = %q", got)
+	}
+	if got := RecognitionHintLimit(f, DefaultGroupID, 2, 0); got != "new\nmid" {
+		t.Errorf("limit 2 = %q", got)
+	}
+	if got := RecognitionHintLimit(f, DefaultGroupID, 0, 4); got != "new" {
+		t.Errorf("char limit = %q", got)
+	}
+}
+
+func TestPolishGlossaryLargeDictionary(t *testing.T) {
+	f := NewFile(baseTime)
+	for i := 0; i < GlossaryAllUpTo+1; i++ {
+		term := fmt.Sprintf("term%02d", i)
+		var aliases []string
+		if i == 5 {
+			aliases = []string{"alias05"}
+		}
+		if _, err := AddEntry(&f, Entry{Term: term, Aliases: aliases, Context: "ctx", Weight: 3, Enabled: true}, baseTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sys, user := PolishGlossary(f, DefaultGroupID, "这里提到 alias05 了")
+	if sys == "" || strings.Contains(sys, "term05") || !strings.Contains(sys, "<glossary>") {
+		t.Errorf("large system glossary = %q", sys)
+	}
+	if !strings.Contains(user, "- term05（可能被听成：alias05；上下文：ctx）") || strings.Contains(user, "term00") {
+		t.Errorf("large user glossary = %q", user)
+	}
+	_, user = PolishGlossary(f, DefaultGroupID, "完全没提到任何词条")
+	if user != "" {
+		t.Errorf("unmentioned user glossary = %q", user)
 	}
 }
 
@@ -256,11 +301,14 @@ func TestSuggestionsFromEditAcceptDismiss(t *testing.T) {
 		t.Errorf("dismissed suggestion should not return")
 	}
 
-	s3, _ := SuggestionFromEdit("wrong", "right")
+	s3, _ := SuggestionFromEdit("Swfit", "Swift")
+	if s3.Term != "Swift" || s3.Heard != "Swfit" {
+		t.Fatalf("english correction = %+v", s3)
+	}
 	ProposeSuggestion(&f, s3, DefaultGroupID, baseTime)
 	key3 := SuggestionKey(s3)
 	accepted, err := AcceptSuggestion(&f, key3, baseTime)
-	if err != nil || accepted.Term != "right" {
+	if err != nil || accepted.Term != "Swift" {
 		t.Fatalf("accept new = %+v err=%v", accepted, err)
 	}
 	if _, err := AcceptSuggestion(&f, "missing", baseTime); !errors.Is(err, ErrNoSuggestion) {
@@ -268,6 +316,33 @@ func TestSuggestionsFromEditAcceptDismiss(t *testing.T) {
 	}
 	if err := Validate(&f); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSuggestionFromEditHomophones(t *testing.T) {
+	for _, tc := range []struct {
+		before, after, term, heard string
+	}{
+		{"把模形换掉", "把模型换掉", "模型", "模形"},
+		{"请打开微新", "请打开微信", "微信", "微新"},
+		{"打开蓝牙耳几", "打开蓝牙耳机", "蓝牙耳机", "蓝牙耳几"},
+		{"今天用凡奇跑了一遍", "今天用繁齐跑了一遍", "繁齐", "凡奇"},
+		{"先调整文字的大小", "先调整Text的大小", "", ""},
+		{"我觉得还不错", "我认为还不错", "", ""},
+		{"我们明天见面", "我们今天见面", "", ""},
+		{"请看这个接口", "请修改那个接口", "", ""},
+		{"改到 12:30 吧", "改到 12:45 吧", "", ""},
+	} {
+		s, ok := SuggestionFromEdit(tc.before, tc.after)
+		if tc.term == "" {
+			if ok {
+				t.Errorf("%q → %q: want rejected, got %+v", tc.before, tc.after, s)
+			}
+			continue
+		}
+		if !ok || s.Term != tc.term || s.Heard != tc.heard {
+			t.Errorf("%q → %q: got %+v ok=%v, want %s / %s", tc.before, tc.after, s, ok, tc.term, tc.heard)
+		}
 	}
 }
 

@@ -33,7 +33,9 @@ func TestOpenAIPolishSendsPromptAndParsesReply(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	p := OpenAI{BaseURL: srv.URL, Model: "deepseek-v4.1-flash", APIKey: "k1", DisableThinking: true, Glossary: func() string { return "专词：SwiftPM" }}
+	p := OpenAI{BaseURL: srv.URL, Model: "deepseek-v4.1-flash", APIKey: "k1", DisableThinking: true, Glossary: func(string) PromptGlossary {
+		return PromptGlossary{System: "- SwiftPM"}
+	}}
 	text, err := p.Polish(context.Background(), "呃那个我用 SwiftPM 试试")
 	if err != nil {
 		t.Fatal(err)
@@ -58,6 +60,33 @@ func TestOpenAIPolishSendsPromptAndParsesReply(t *testing.T) {
 	}
 	if got.Messages[1].Content != "<input>\n呃那个我用 SwiftPM 试试\n</input>" {
 		t.Errorf("user message = %q", got.Messages[1].Content)
+	}
+}
+
+func TestOpenAIPolishUserGlossary(t *testing.T) {
+	var got chatRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{{"message": map[string]string{"role": "assistant", "content": "整理后的文本"}}},
+		})
+	}))
+	defer srv.Close()
+	p := OpenAI{BaseURL: srv.URL, Model: "m", APIKey: "k", Glossary: func(raw string) PromptGlossary {
+		return PromptGlossary{System: "术语表规则", User: "- 微信（可能被听成：微新）"}
+	}}
+	if _, err := p.Polish(context.Background(), "用微新发消息"); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Messages) != 2 {
+		t.Fatalf("messages = %+v", got.Messages)
+	}
+	if !strings.Contains(got.Messages[0].Content, "术语表规则") {
+		t.Errorf("system = %q", got.Messages[0].Content)
+	}
+	wantUser := "<glossary>\n- 微信（可能被听成：微新）\n</glossary>\n<input>\n用微新发消息\n</input>"
+	if got.Messages[1].Content != wantUser {
+		t.Errorf("user = %q, want %q", got.Messages[1].Content, wantUser)
 	}
 }
 

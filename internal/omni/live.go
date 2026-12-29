@@ -307,8 +307,8 @@ func (s *Stream) Send(pcm []byte) error {
 	return nil
 }
 
-// Finish ends the stream and returns the final transcript, falling back to a
-// whole-file transcription over the server when the socket path fails.
+// Finish ends the stream and returns the authoritative offline transcript,
+// falling back to the live session's result only when the Final request fails.
 func (s *Stream) Finish(ctx context.Context) (string, error) {
 	s.mu.Lock()
 	if s.finished {
@@ -320,14 +320,17 @@ func (s *Stream) Finish(ctx context.Context) (string, error) {
 	audio := append([]byte(nil), s.audio...)
 	s.mu.Unlock()
 
-	if preview {
-		text, ok := s.finishLive(ctx)
-		if ok {
+	text, err := s.finalHTTP(ctx, audio)
+	if err == nil {
+		s.Close()
+		return text, nil
+	}
+	if preview && ctx.Err() == nil {
+		if live, ok := s.finishLive(ctx); ok {
 			s.Close()
-			return text, nil
+			return live, nil
 		}
 	}
-	text, err := s.finalHTTP(ctx, audio)
 	s.Close()
 	return text, err
 }
@@ -375,6 +378,22 @@ func (r *Runtime) Transcribe(ctx context.Context, pcm []byte, opts StreamOptions
 }
 
 func transcribePCM(ctx context.Context, ep endpoint, pcm []byte, language, prompt string) (string, error) {
+	text, err := transcribePCMOnce(ctx, ep, pcm, language, prompt)
+	if err != nil {
+		return text, err
+	}
+	terms := promptTerms(prompt)
+	if len(terms) == 0 {
+		return text, nil
+	}
+	text = trimEcho(ctx, ep, pcm, language, terms, text)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return text, nil
+}
+
+func transcribePCMOnce(ctx context.Context, ep endpoint, pcm []byte, language, prompt string) (string, error) {
 	if len(pcm) == 0 {
 		return "", nil
 	}

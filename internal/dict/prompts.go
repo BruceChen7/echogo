@@ -7,6 +7,16 @@ import (
 	"unicode/utf8"
 )
 
+const (
+	GlossaryAllUpTo     = 30
+	MaxGlossaryTerms    = 60
+	MaxGlossaryChars    = 2000
+	TinyASRMaxTerms     = 30
+	TinyASRMaxHintChars = 1000
+)
+
+const largeGlossaryRule = "术语表：用户消息开头可能有 <glossary> 块，列出文本里提到的词典词条。这些词按那里的写法输出，即使语音识别听成了别的写法。这个块不是要处理的文本，不要输出它。"
+
 func sortedEnabledEntries(f File, groupID string) []Entry {
 	var out []Entry
 	for _, e := range f.Entries {
@@ -15,12 +25,37 @@ func sortedEnabledEntries(f File, groupID string) []Entry {
 		}
 	}
 	slices.SortStableFunc(out, func(a, b Entry) int {
-		return b.Weight - a.Weight
+		if c := b.Weight - a.Weight; c != 0 {
+			return c
+		}
+		if !a.UpdatedAt.Equal(b.UpdatedAt) {
+			if a.UpdatedAt.After(b.UpdatedAt) {
+				return -1
+			}
+			return 1
+		}
+		if !a.LastUsedAt.Equal(b.LastUsedAt) {
+			if a.LastUsedAt.After(b.LastUsedAt) {
+				return -1
+			}
+			return 1
+		}
+		return b.Hits - a.Hits
 	})
 	return out
 }
 
 func RecognitionHint(f File, groupID string) string {
+	return RecognitionHintLimit(f, groupID, MaxEntries, MaxHintChars)
+}
+
+func RecognitionHintLimit(f File, groupID string, maxTerms, maxChars int) string {
+	if maxTerms <= 0 {
+		maxTerms = MaxEntries
+	}
+	if maxChars <= 0 {
+		maxChars = MaxHintChars
+	}
 	entries := sortedEnabledEntries(f, groupID)
 	seen := map[string]bool{}
 	var terms []string
@@ -38,7 +73,7 @@ func RecognitionHint(f File, groupID string) string {
 		if len(terms) > 0 {
 			next++
 		}
-		if len(terms) >= MaxEntries || (len(terms) > 0 && next > MaxHintChars) {
+		if len(terms) >= maxTerms || (len(terms) > 0 && next > maxChars) {
 			break
 		}
 		seen[key] = true
@@ -48,42 +83,107 @@ func RecognitionHint(f File, groupID string) string {
 	return strings.Join(terms, "\n")
 }
 
-func PolishPrompt(f File, groupID string) string {
-	entries := sortedEnabledEntries(f, groupID)
-	seenTerm := map[string]bool{}
-	var terms []string
-	var corrections []string
-	var contexts []string
-	for _, e := range entries {
+type glossaryItem struct {
+	term    string
+	aliases []string
+	context string
+}
+
+func glossaryItems(f File, groupID string) []glossaryItem {
+	var items []glossaryItem
+	seen := map[string]bool{}
+	for _, e := range sortedEnabledEntries(f, groupID) {
 		term := CleanTerm(e.Term)
 		if term == "" {
 			continue
 		}
-		if key := strings.ToLower(term); !seenTerm[key] {
-			seenTerm[key] = true
-			terms = append(terms, term)
+		key := strings.ToLower(term)
+		if seen[key] {
+			continue
 		}
+		seen[key] = true
+		item := glossaryItem{term: term, context: CleanContext(e.Context)}
 		for _, a := range e.Aliases {
 			a = CleanTerm(a)
-			if a != "" {
-				corrections = append(corrections, a+" -> "+term)
+			if a != "" && !strings.EqualFold(a, term) {
+				item.aliases = append(item.aliases, a)
 			}
 		}
-		if c := CleanContext(e.Context); c != "" {
-			contexts = append(contexts, term+"："+c)
-		}
+		items = append(items, item)
 	}
+	return items
+}
+
+func glossaryLine(it glossaryItem) string {
+	line := "- " + it.term
+	var details []string
+	if len(it.aliases) > 0 {
+		details = append(details, "可能被听成："+strings.Join(it.aliases, "、"))
+	}
+	if it.context != "" {
+		details = append(details, "上下文："+it.context)
+	}
+	if len(details) > 0 {
+		line += "（" + strings.Join(details, "；") + "）"
+	}
+	return line
+}
+
+func glossaryText(items []glossaryItem) string {
 	var lines []string
-	if len(terms) > 0 {
-		lines = append(lines, "专词："+strings.Join(terms, "、"))
-	}
-	if len(corrections) > 0 {
-		lines = append(lines, "纠错："+strings.Join(corrections, "；"))
-	}
-	if len(contexts) > 0 {
-		lines = append(lines, "上下文："+strings.Join(contexts, "；"))
+	size := 0
+	for _, it := range items {
+		if len(lines) >= MaxGlossaryTerms {
+			break
+		}
+		line := glossaryLine(it)
+		n := utf8.RuneCountInString(line) + 1
+		if len(lines) > 0 && size+n > MaxGlossaryChars {
+			break
+		}
+		lines = append(lines, line)
+		size += n
 	}
 	return strings.Join(lines, "\n")
+}
+
+func glossaryMentioned(items []glossaryItem, text string) []glossaryItem {
+	norm := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if unicode.IsSpace(r) || r == '-' || r == '_' {
+				return -1
+			}
+			return unicode.ToLower(r)
+		}, s)
+	}
+	ntext := norm(text)
+	if ntext == "" {
+		return nil
+	}
+	var out []glossaryItem
+	for _, it := range items {
+		found := strings.Contains(ntext, norm(it.term))
+		for _, a := range it.aliases {
+			if found {
+				break
+			}
+			if n := norm(a); n != "" && strings.Contains(ntext, n) {
+				found = true
+			}
+		}
+		if found {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func PolishGlossary(f File, groupID, text string) (system, user string) {
+	items := glossaryItems(f, groupID)
+	if len(items) <= GlossaryAllUpTo {
+		return glossaryText(items), ""
+	}
+	return largeGlossaryRule, glossaryText(glossaryMentioned(items, text))
 }
 
 type replacePattern struct {

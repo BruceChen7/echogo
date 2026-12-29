@@ -4,7 +4,6 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 )
 
 const (
@@ -41,21 +40,72 @@ func SuggestionFromEdit(oldFinal, newFinal string) (Suggestion, bool) {
 	if strings.ContainsAny(oldMid+newMid, "\r\n") {
 		return Suggestion{}, false
 	}
-	if utf8.RuneCountInString(oldMid) > 20 || utf8.RuneCountInString(newMid) > 20 || utf8.RuneCountInString(newMid) > MaxTermChars {
-		return Suggestion{}, false
-	}
 	if strings.EqualFold(oldMid, newMid) {
 		return Suggestion{}, false
 	}
-	if !hasWordRune(oldMid) || !hasWordRune(newMid) {
+	oldWordLo, oldWordHi := expandWindow(o, prefix, len(o)-suffix)
+	newWordLo, newWordHi := expandWindow(n, prefix, len(n)-suffix)
+	term, heard := correctionCandidate(oldFinal, newFinal, oldMid, newMid, string(o[oldWordLo:oldWordHi]), string(n[newWordLo:newWordHi]))
+	if term == "" || heard == "" {
 		return Suggestion{}, false
 	}
-	return Suggestion{Term: newMid, Heard: oldMid, Source: SourceHistoryEdit, Count: 1}, true
+	beforeBare, termBare := withoutNumbers(heard), withoutNumbers(term)
+	if strings.EqualFold(beforeBare, termBare) || !containsLetter(termBare) {
+		return Suggestion{}, false
+	}
+	if !termLike(heard) || !termLike(term) {
+		return Suggestion{}, false
+	}
+	return Suggestion{Term: term, Heard: heard, Source: SourceHistoryEdit, Count: 1}, true
 }
 
-func hasWordRune(s string) bool {
+func correctionCandidate(oldFull, newFull, oldMid, newMid, oldWord, newWord string) (term, heard string) {
+	if allHan(oldMid) && allHan(newMid) {
+		return hanCorrection(oldFull, newFull)
+	}
+	if oldWord != "" && newWord != "" {
+		oldMid, newMid = oldWord, newWord
+	}
+	if !termLike(oldMid) || !termLike(newMid) {
+		return "", ""
+	}
+	if !relatedSpelling(oldMid, newMid) {
+		return "", ""
+	}
+	return newMid, oldMid
+}
+
+func expandWindow(rs []rune, start, end int) (int, int) {
+	lower, upper := min(start, len(rs)), end
+	anchor := -1
+	switch {
+	case lower < upper:
+		anchor = lower
+	case lower < len(rs) && wordRune(rs[lower]):
+		anchor, upper = lower, lower+1
+	case lower > 0 && wordRune(rs[lower-1]):
+		lower--
+		anchor, upper = lower, lower+1
+	}
+	if anchor < 0 || !wordRune(rs[anchor]) {
+		return lower, upper
+	}
+	for lower > 0 && wordRune(rs[lower-1]) {
+		lower--
+	}
+	for upper < len(rs) && wordRune(rs[upper]) {
+		upper++
+	}
+	return lower, upper
+}
+
+func wordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) || strings.ContainsRune("._+-'", r)
+}
+
+func containsLetter(s string) bool {
 	for _, r := range s {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+		if unicode.IsLetter(r) {
 			return true
 		}
 	}
