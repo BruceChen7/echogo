@@ -763,8 +763,7 @@ func (c *Controller) settingsHistoryMain(cx *core.Scope) core.Node {
 	}
 	hits := 0
 	if c.dictStore != nil {
-		_ = c.dictRev.Get()
-		for _, e := range c.dictStore.Snapshot().Entries {
+		for _, e := range c.dictSnapshot().Entries {
 			hits += e.Hits
 		}
 	}

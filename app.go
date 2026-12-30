@@ -66,6 +66,10 @@ type Controller struct {
 
 	dictStore        *dictstore.Store
 	dictRev          *core.Signal[int]
+	dictSnapMu       sync.Mutex
+	dictSnap         dict.File
+	dictSnapRev      int
+	dictSnapOK       bool
 	dictUI           *core.Signal[dictUIState]
 	dictQuery        *core.Signal[string]
 	dictTerm         *core.Signal[string]
@@ -484,14 +488,16 @@ func (c *Controller) runSession(id int64, stopCh, cancelCh <-chan struct{}, ctx 
 		liveCh <- openResult{live: s, err: err}
 	}()
 
+	const maxPendingPCM = 5 << 20
 	var (
-		wavMu    sync.Mutex
-		liveMu   sync.Mutex
-		live     liveSession
-		pending  [][]byte
-		lastLoud atomic.Int64
-		frames   atomic.Int64
-		speech   = vad.NewDetector(omni.SampleRate, vad.Defaults())
+		wavMu      sync.Mutex
+		liveMu     sync.Mutex
+		live       liveSession
+		pendingPCM []byte
+		pcmBuf     []byte
+		lastLoud   atomic.Int64
+		frames     atomic.Int64
+		speech     = vad.NewDetector(omni.SampleRate, vad.Defaults())
 	)
 	lastLoud.Store(time.Now().UnixNano())
 
@@ -499,7 +505,11 @@ func (c *Controller) runSession(id int64, stopCh, cancelCh <-chan struct{}, ctx 
 		if len(samples) == 0 {
 			return
 		}
-		pcm := make([]byte, len(samples)*2)
+		n := len(samples) * 2
+		if cap(pcmBuf) < n {
+			pcmBuf = make([]byte, n)
+		}
+		pcm := pcmBuf[:n]
 		for i, s := range samples {
 			binary.LittleEndian.PutUint16(pcm[i*2:], uint16(s))
 		}
@@ -515,9 +525,10 @@ func (c *Controller) runSession(id int64, stopCh, cancelCh <-chan struct{}, ctx 
 		if live != nil {
 			_ = live.Send(pcm)
 		} else {
-			pending = append(pending, pcm)
-			if len(pending) > 1500 {
-				pending = pending[len(pending)-1500:]
+			pendingPCM = append(pendingPCM, pcm...)
+			if excess := len(pendingPCM) - maxPendingPCM; excess > 0 {
+				copy(pendingPCM, pendingPCM[excess:])
+				pendingPCM = pendingPCM[:len(pendingPCM)-excess]
 			}
 		}
 		liveMu.Unlock()
@@ -557,10 +568,10 @@ func (c *Controller) runSession(id int64, stopCh, cancelCh <-chan struct{}, ctx 
 		}
 		liveMu.Lock()
 		live = res.live
-		for _, p := range pending {
-			_ = live.Send(p)
+		for off := 0; off < len(pendingPCM); off += 3200 {
+			_ = live.Send(pendingPCM[off:min(off+3200, len(pendingPCM))])
 		}
-		pending = nil
+		pendingPCM = nil
 		liveMu.Unlock()
 		go func(s liveSession) {
 			for text := range s.Events() {

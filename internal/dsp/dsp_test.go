@@ -63,6 +63,7 @@ func quietSpeechWithRoomNoise(seconds int) []byte {
 
 func TestProcessFileBoostsQuietSpeech(t *testing.T) {
 	in := quietSpeechWithRoomNoise(1)
+	inRMS := rms(in)
 	rep := ProcessFile(in, DefaultRate, vad.Defaults())
 	if !rep.Analysis.Speech {
 		t.Fatalf("speech not detected: %+v", rep)
@@ -70,8 +71,16 @@ func TestProcessFileBoostsQuietSpeech(t *testing.T) {
 	if rep.GainDB <= 0 || len(rep.PCM) != len(in) {
 		t.Errorf("gain=%.1f len=%d want boosted same-length audio", rep.GainDB, len(rep.PCM))
 	}
-	if rms(rep.PCM) <= rms(in) {
-		t.Errorf("output rms %.4f did not exceed input %.4f", rms(rep.PCM), rms(in))
+	if rms(rep.PCM) <= inRMS {
+		t.Errorf("output rms %.4f did not exceed input %.4f", rms(rep.PCM), inRMS)
+	}
+}
+
+func TestProcessFileInPlace(t *testing.T) {
+	in := quietSpeechWithRoomNoise(1)
+	rep := ProcessFile(in, DefaultRate, vad.Defaults())
+	if len(rep.PCM) == 0 || &rep.PCM[0] != &in[0] {
+		t.Errorf("ProcessFile allocated instead of processing in place")
 	}
 }
 

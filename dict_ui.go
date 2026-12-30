@@ -573,7 +573,15 @@ func (c *Controller) dictSnapshot() dict.File {
 		return dict.File{}
 	}
 	_ = c.dictRev.Get()
-	return c.dictStore.Snapshot()
+	rev := c.dictStore.Revision()
+	c.dictSnapMu.Lock()
+	defer c.dictSnapMu.Unlock()
+	if !c.dictSnapOK || c.dictSnapRev != rev {
+		c.dictSnap = c.dictStore.Snapshot()
+		c.dictSnapRev = rev
+		c.dictSnapOK = true
+	}
+	return c.dictSnap
 }
 
 func (c *Controller) dictView() core.Node {

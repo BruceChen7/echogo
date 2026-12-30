@@ -1,6 +1,7 @@
 package wav
 
 import (
+	"bufio"
 	"encoding/binary"
 	"errors"
 	"os"
@@ -13,6 +14,7 @@ const (
 
 type Writer struct {
 	f      *os.File
+	buf    *bufio.Writer
 	frames int64
 	closed bool
 }
@@ -31,6 +33,7 @@ func Create(path string) (*Writer, error) {
 		f.Close()
 		return nil, err
 	}
+	w.buf = bufio.NewWriterSize(f, 64<<10)
 	return w, nil
 }
 
@@ -57,7 +60,7 @@ func (w *Writer) WritePCM(pcm []byte) error {
 	if len(pcm)%2 != 0 {
 		pcm = pcm[:len(pcm)-1]
 	}
-	if _, err := w.f.Write(pcm); err != nil {
+	if _, err := w.buf.Write(pcm); err != nil {
 		return err
 	}
 	w.frames += int64(len(pcm) / 2)
@@ -73,6 +76,10 @@ func (w *Writer) Close() error {
 		return nil
 	}
 	w.closed = true
+	if err := w.buf.Flush(); err != nil {
+		w.f.Close()
+		return err
+	}
 	dataBytes := uint32(w.frames * 2)
 	if err := w.writeHeader(dataBytes); err != nil {
 		w.f.Close()

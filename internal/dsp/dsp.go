@@ -5,7 +5,6 @@ package dsp
 import (
 	"encoding/binary"
 	"math"
-	"slices"
 
 	"echogo/internal/vad"
 )
@@ -97,6 +96,7 @@ type File struct {
 	Clipped  int
 }
 
+// ProcessFile filters and levels pcm in place and returns the same slice.
 func ProcessFile(pcm []byte, rate int, vp vad.Params) File {
 	if rate <= 0 {
 		rate = DefaultRate
@@ -105,33 +105,33 @@ func ProcessFile(pcm []byte, rate int, vp vad.Params) File {
 	n := len(pcm) / 2 * 2
 	src := pcm[:n]
 	hp := NewHighPass(rate, p.HighPassHz)
-	out := hp.Process(src)
+	out := hp.ProcessInPlace(src)
 
 	resolved := vp.Resolved()
 	an := vad.Analyze(out, rate, resolved)
-	both := vad.Merge(an, vad.Analyze(src, rate, resolved))
 	speechDB, peakDB := measureSpeech(out, rate, an, resolved)
 
 	rep := File{
-		Analysis: both,
+		Analysis: an,
 		Filtered: an,
 		FloorDB:  an.FloorDB,
 		SpeechDB: speechDB,
 		PeakDB:   peakDB,
+		PCM:      out,
 		Clipped:  hp.Clipped,
 	}
 	gainDB := p.GainFor(speechDB, an.FloorDB, peakDB)
 	rep.GainDB = gainDB
-	gain := dbToGain(gainDB)
-	lim := newLimiter(rate, p.CeilingDB, p.ReleaseMS)
-	dst := make([]byte, n)
-	for i := range n / 2 {
-		v := lim.step(sample(out, i) * gain)
-		s, _ := toInt16(v)
-		putPCM(dst, i, s)
+	if gainDB != 0 {
+		gain := dbToGain(gainDB)
+		lim := newLimiter(rate, p.CeilingDB, p.ReleaseMS)
+		for i := range n / 2 {
+			v := lim.step(sample(out, i) * gain)
+			s, _ := toInt16(v)
+			putPCM(out, i, s)
+		}
+		rep.Limited = lim.n
 	}
-	rep.PCM = dst
-	rep.Limited = lim.n
 	return rep
 }
 
@@ -179,8 +179,11 @@ func peakDB(pcm []byte) float64 {
 func measureSpeech(pcm []byte, rate int, an vad.Analysis, resolved vad.Params) (speechDB, peak float64) {
 	frame := max(rate*resolved.FrameMS/1000, 1)
 	n := len(pcm) / 2
+	const peakBinDB = 0.5
+	const peakBins = int(120 / peakBinDB)
+	var bins [peakBins]int
 	var sum float64
-	var peaks []float64
+	count := 0
 	for _, s := range an.Segments {
 		for at := max(s.Start, 0); at+frame <= min(s.End, n); at += frame {
 			f := pcm[at*2 : (at+frame)*2]
@@ -189,14 +192,24 @@ func measureSpeech(pcm []byte, rate int, an vad.Analysis, resolved vad.Params) (
 				continue
 			}
 			sum += math.Pow(10, e/10)
-			peaks = append(peaks, peakDB(f))
+			bin := int((peakDB(f) - minDB) / peakBinDB)
+			bin = max(0, min(bin, peakBins-1))
+			bins[bin]++
+			count++
 		}
 	}
-	if len(peaks) == 0 {
+	if count == 0 {
 		return minDB, minDB
 	}
-	slices.Sort(peaks)
-	return powerDB(sum / float64(len(peaks))), peaks[int(float64(len(peaks)-1)*speechPercentile)]
+	target := int(math.Floor(float64(count-1) * speechPercentile))
+	acc := 0
+	for i, c := range bins {
+		acc += c
+		if acc > target {
+			return powerDB(sum / float64(count)), minDB + (float64(i)+0.5)*peakBinDB
+		}
+	}
+	return powerDB(sum / float64(count)), 0
 }
 
 type limiter struct {
@@ -278,8 +291,13 @@ func NewHighPass(rate int, hz float64) *HighPass {
 }
 
 func (h *HighPass) Process(pcm []byte) []byte {
+	out := append([]byte(nil), pcm[:len(pcm)/2*2]...)
+	return h.ProcessInPlace(out)
+}
+
+func (h *HighPass) ProcessInPlace(pcm []byte) []byte {
 	n := len(pcm) / 2
-	out := make([]byte, n*2)
+	out := pcm[:n*2]
 	if n == 0 {
 		return out
 	}
@@ -288,12 +306,12 @@ func (h *HighPass) Process(pcm []byte) []byte {
 		k := min(n, primeSamples)
 		var sum float64
 		for i := range k {
-			sum += float64(int16(binary.LittleEndian.Uint16(pcm[i*2:])))
+			sum += float64(int16(binary.LittleEndian.Uint16(out[i*2:])))
 		}
 		h.s[0].settle(sum / float64(k))
 	}
 	for i := range n {
-		x := float64(int16(binary.LittleEndian.Uint16(pcm[i*2:])))
+		x := float64(int16(binary.LittleEndian.Uint16(out[i*2:])))
 		y := h.s[1].step(h.s[0].step(x))
 		v, clipped := toInt16(y)
 		if clipped {

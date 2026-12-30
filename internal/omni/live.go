@@ -134,7 +134,8 @@ func dialStream(ctx context.Context, ep endpoint, opts StreamOptions) (*Stream, 
 	s := &Stream{
 		ep: ep, conn: conn, ctx: sctx, cancel: scancel, sessionID: sessionID,
 		language: normalizeLang(opts.Language), prompt: opts.Prompt,
-		out: make(chan []byte, maxQueuedChunks), preview: true,
+		audio: make([]byte, 0, 64<<10),
+		out:   make(chan []byte, maxQueuedChunks), preview: true,
 		events: make(chan string, 32), completed: make(chan string, 1), readDone: make(chan struct{}),
 	}
 	go s.writeLoop()
@@ -194,23 +195,33 @@ func readEvent(ctx context.Context, conn *websocket.Conn) (realtimeEvent, error)
 	}
 }
 
+const audioAppendPrefix = `{"type":"input_audio_buffer.append","audio":"`
+const audioAppendSuffix = `"}`
+
 func (s *Stream) writeLoop() {
+	var frame []byte
 	for {
 		select {
 		case chunk := <-s.out:
 			s.mu.Lock()
-			preview := s.preview
-			s.mu.Unlock()
-			if !preview {
+			if !s.preview {
+				s.mu.Unlock()
 				continue
 			}
-			raw, _ := json.Marshal(map[string]string{
-				"type":  "input_audio_buffer.append",
-				"audio": base64.StdEncoding.EncodeToString(chunk),
-			})
+			encLen := base64.StdEncoding.EncodedLen(len(chunk))
+			need := len(audioAppendPrefix) + encLen + len(audioAppendSuffix)
+			if cap(frame) < need {
+				frame = make([]byte, need)
+			} else {
+				frame = frame[:need]
+			}
+			copy(frame, audioAppendPrefix)
+			base64.StdEncoding.Encode(frame[len(audioAppendPrefix):len(audioAppendPrefix)+encLen], chunk)
+			copy(frame[len(audioAppendPrefix)+encLen:], audioAppendSuffix)
+			s.mu.Unlock()
 			ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
 			s.writeMu.Lock()
-			err := s.conn.Write(ctx, websocket.MessageText, raw)
+			err := s.conn.Write(ctx, websocket.MessageText, frame)
 			s.writeMu.Unlock()
 			cancel()
 			if err != nil {
@@ -295,13 +306,14 @@ func (s *Stream) Send(pcm []byte) error {
 		s.mu.Unlock()
 		return errors.New("omni: stream already finished")
 	}
+	start := len(s.audio)
 	s.audio = append(s.audio, pcm...)
+	chunk := s.audio[start:]
 	preview := s.preview
 	s.mu.Unlock()
 	if preview {
-		clone := append([]byte(nil), pcm...)
 		select {
-		case s.out <- clone:
+		case s.out <- chunk:
 		default:
 			s.stopPreview()
 		}
@@ -319,7 +331,9 @@ func (s *Stream) Finish(ctx context.Context) (string, error) {
 	}
 	s.finished = true
 	preview := s.preview && s.readErr == nil
-	audio := append([]byte(nil), s.audio...)
+	s.preview = false
+	audio := s.audio
+	s.audio = nil
 	s.mu.Unlock()
 
 	text, err := s.finalHTTP(ctx, audio)
@@ -416,6 +430,7 @@ func transcribePCMOnce(ctx context.Context, ep endpoint, pcm []byte, language, p
 	maxTokens = min(max(maxTokens, 256), 8192)
 
 	var body bytes.Buffer
+	body.Grow(len(pcm) + len(prompt) + len(language) + 1024)
 	w := multipart.NewWriter(&body)
 	field := func(k, v string) { _ = w.WriteField(k, v) }
 	field("model", ep.model)
@@ -433,7 +448,9 @@ func transcribePCMOnce(ctx context.Context, ep endpoint, pcm []byte, language, p
 	field("include_generation_metadata", "true")
 	field("audio_layout", "voxt_swift")
 	fw, _ := w.CreateFormFile("file", "audio.wav")
-	_, _ = fw.Write(pcmToWAV(pcm))
+	header := wavHeader(uint32(len(pcm)))
+	_, _ = fw.Write(header[:])
+	_, _ = fw.Write(pcm)
 	_ = w.Close()
 
 	req, err := http.NewRequestWithContext(fctx, http.MethodPost, ep.base()+"/v1/audio/transcriptions", &body)
@@ -609,8 +626,7 @@ func joinParts(parts []string) string {
 	return b.String()
 }
 
-func pcmToWAV(pcm []byte) []byte {
-	dataBytes := uint32(len(pcm))
+func wavHeader(dataBytes uint32) [44]byte {
 	var h [44]byte
 	copy(h[0:4], "RIFF")
 	binary.LittleEndian.PutUint32(h[4:8], 36+dataBytes)
@@ -625,8 +641,5 @@ func pcmToWAV(pcm []byte) []byte {
 	binary.LittleEndian.PutUint16(h[34:36], 16)
 	copy(h[36:40], "data")
 	binary.LittleEndian.PutUint32(h[40:44], dataBytes)
-	out := make([]byte, 0, 44+len(pcm))
-	out = append(out, h[:]...)
-	out = append(out, pcm...)
-	return out
+	return h
 }
