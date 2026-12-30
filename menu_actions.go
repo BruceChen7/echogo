@@ -142,7 +142,7 @@ func (c *Controller) menuState() menubar.State {
 	var groups []menubar.Group
 	var activeGroup string
 	if c.dictStore != nil {
-		snap := c.readOnlyDictSnapshot()
+		snap := c.dictSnapshot()
 		activeGroup = snap.ActiveGroupID
 		for _, g := range snap.Groups {
 			count := 0

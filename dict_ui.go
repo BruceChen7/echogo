@@ -237,7 +237,7 @@ func (c *Controller) dictMainShell() core.Node {
 
 func (c *Controller) dictMainHeader() core.Node {
 	uiState := c.dictUI.Get()
-	snap := c.readOnlyDictSnapshot()
+	snap := c.dictViewSnapshot()
 	active := snap.ActiveGroupID
 	groupName := dictGroupName(snap, active)
 	q := c.dictQuery.Get()
@@ -260,7 +260,7 @@ func (c *Controller) dictMainHeader() core.Node {
 
 func (c *Controller) dictMainBody() core.Node {
 	uiState := c.dictUI.Get()
-	snap := c.readOnlyDictSnapshot()
+	snap := c.dictViewSnapshot()
 	active := snap.ActiveGroupID
 	q := c.dictQuery.Get()
 	entries := dict.FilterEntries(snap, active, q, uiState.Filter)
@@ -568,24 +568,19 @@ func (c *Controller) dictConfirmDialog(uiState dictUIState) core.Node {
 	}
 }
 
-type dictSnapshotEntry struct {
-	rev  int
-	file *dict.File
+func (c *Controller) dictSnapshot() dict.File {
+	if c.dictStore == nil {
+		return dict.File{}
+	}
+	return c.dictStore.Snapshot()
 }
 
-func (c *Controller) readOnlyDictSnapshot() dict.File {
+func (c *Controller) dictViewSnapshot() dict.File {
 	if c.dictStore == nil {
 		return dict.File{}
 	}
 	_ = c.dictRev.Get()
-	rev := c.dictStore.Revision()
-	c.dictSnapMu.Lock()
-	defer c.dictSnapMu.Unlock()
-	if c.dictSnap.file == nil || c.dictSnap.rev != rev {
-		snap := c.dictStore.Snapshot()
-		c.dictSnap = dictSnapshotEntry{rev: rev, file: &snap}
-	}
-	return *c.dictSnap.file
+	return c.dictStore.Snapshot()
 }
 
 func (c *Controller) dictView() core.Node {
@@ -595,9 +590,9 @@ func (c *Controller) dictView() core.Node {
 	return core.View{
 		Class: "flex-row h-full w-full bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white",
 		Children: []core.Node{
-			core.Dynamic(func(*core.Scope) core.Node { return c.dictSidebar(c.dictUI.Get(), c.readOnlyDictSnapshot()) }),
+			core.Dynamic(func(*core.Scope) core.Node { return c.dictSidebar(c.dictUI.Get(), c.dictViewSnapshot()) }),
 			c.dictMainShell(),
-			core.Dynamic(func(*core.Scope) core.Node { return c.dictEditorDialog(c.readOnlyDictSnapshot()) }),
+			core.Dynamic(func(*core.Scope) core.Node { return c.dictEditorDialog(c.dictViewSnapshot()) }),
 			core.Dynamic(func(*core.Scope) core.Node { return c.dictImportDialog(c.dictUI.Get()) }),
 			core.Dynamic(func(*core.Scope) core.Node { return c.dictGroupDialog(c.dictUI.Get()) }),
 			core.Dynamic(func(*core.Scope) core.Node { return c.dictConfirmDialog(c.dictUI.Get()) }),

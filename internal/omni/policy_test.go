@@ -3,6 +3,7 @@ package omni
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -108,6 +109,28 @@ func TestTranscribePCMDoesNotMutateInput(t *testing.T) {
 	}
 	if !bytes.Equal(in, original) {
 		t.Error("transcribePCM mutated caller PCM")
+	}
+}
+
+func TestTranscribePCMTotalBudget(t *testing.T) {
+	old := finalBudgetFor
+	defer func() { finalBudgetFor = old }()
+	finalBudgetFor = func([]byte) time.Duration { return 160 * time.Millisecond }
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		time.Sleep(100 * time.Millisecond)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"type\":\"transcript.text.done\",\"text\":\"ok\"}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	_, err := transcribePCM(context.Background(), endpointOf(t, srv), speechPCM(70), "zh", "")
+	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want deadline", err)
+	}
+	if calls.Load() < 2 {
+		t.Errorf("calls = %d, want multiple chunks attempted", calls.Load())
 	}
 }
 

@@ -66,8 +66,6 @@ type Controller struct {
 
 	dictStore        *dictstore.Store
 	dictRev          *core.Signal[int]
-	dictSnapMu       sync.Mutex
-	dictSnap         dictSnapshotEntry
 	dictUI           *core.Signal[dictUIState]
 	dictQuery        *core.Signal[string]
 	dictTerm         *core.Signal[string]

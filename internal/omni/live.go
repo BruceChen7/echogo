@@ -399,7 +399,11 @@ func transcribePCM(ctx context.Context, ep endpoint, pcm []byte, language, promp
 	return transcribeOwnedPCM(ctx, ep, owned, language, prompt)
 }
 
+var finalBudgetFor = finalTimeoutFor
+
 func transcribeOwnedPCM(ctx context.Context, ep endpoint, pcm []byte, language, prompt string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, finalBudgetFor(pcm))
+	defer cancel()
 	prepared := dsp.ProcessFileInPlace(pcm, SampleRate, vad.Defaults())
 	if !prepared.Analysis.Speech {
 		return "", nil
