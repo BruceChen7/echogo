@@ -2,11 +2,11 @@
 
 本地语音输入（macOS），参考 [robbin/echo](https://github.com/robbin/echo) 的功能与交互，用 [NSGo](https://github.com/nsgo-dev/nsgo) 重写。
 
-- **识别**：默认自己拉起 `qwen3_asr_server`（SGLang-Omni 原生 MLX 运行时，Qwen3-ASR 1.7B 8bit，运行时装在 `~/Library/Application Support/EchoGo/runtime/bin`，不依赖 Voxt.app），走 `/v1/realtime` 流式预览（录音中逐字上屏）；停录后用 `/v1/audio/transcriptions` 对整段录音做最终识别，失败再回退实时会话结果。词典词条会作为识别上下文传入；识别结果末尾若疑似回显词典词，会不带词典重识别核验后再决定保留或删除。设置窗口可选择轻量 **TinyASR** 引擎（最多传 30 个词典词条）；TinyASR 更适合英文/简单中文，中英混输会提示准确率下降，首次切换自动下载约 38 MB 中文模型
+- **识别**：默认自己拉起 `qwen3_asr_server`（SGLang-Omni 原生 MLX 运行时，Qwen3-ASR 1.7B 8bit，运行时装在 `~/Library/Application Support/EchoGo/runtime/bin`，不依赖 Voxt.app），走 `/v1/realtime` 流式预览（录音中逐字上屏）；停录后用 `/v1/audio/transcriptions` 对整段录音做最终识别，失败再回退实时会话结果。Final 前会做 80Hz 高通、语音增益和限幅，检测不到人声时不发识别请求；超过 60 秒的录音按静音点切块，每块按录音时长设置超时。词典词条会作为识别上下文传入；识别结果末尾若疑似回显词典词，会不带词典重识别核验后再决定保留或删除。设置窗口可选择轻量 **TinyASR** 引擎（最多传 30 个词典词条）；TinyASR 更适合英文/简单中文，中英混输会提示准确率下降，首次切换自动下载约 38 MB 中文模型
 - **词典（单词本）**：`~/.config/echogo/dictionary.json` 保存分组、词条（正确写法 / 别名 / 上下文 / 权重 / 启停）、历史纠正建议；首次运行会把旧的 `vocab.txt` 自动迁移进来。词条作为 `final_prompt` / `prompt` 传给本地引擎，并以结构化术语表注入润色提示词（超过 30 条时只注入当前文本命中的词条）；别名会在润色前和输出前替换为正确写法，没有 LLM 也能生效。修改后下一次听写立即生效，无需重启；支持 CSV/TXT/JSON 导入和 CSV 导出
 - **菜单栏**：按状态显示「开始听写 / 结束并粘贴 / 取消整理」；最近结果点一条即复制；「粘贴上次结果 ⌃⌥V」；词典分组切换、添加词条、打开词典；麦克风子菜单；辅助功能与本地识别异常时在菜单里提示并提供操作
 - **历史窗口**：菜单「查看全部历史…」打开；识别失败保留录音可重试；编辑最终文本后，同音字词纠正会生成词典建议（非同音改写和纯数字修改会被过滤）；选中文字可「加入词典」
-- **润色**：OpenAI 兼容 `/chat/completions`（默认 OpenCode Go：`https://opencode.ai/inference/go/openai/v1`，模型 `deepseek-v4.1-flash`，Key 读 `OPENCODE_API_KEY`；请求自动带 `x-opencode-session` 路由头）
+- **润色**：OpenAI 兼容 `/chat/completions`（默认 OpenCode Go：`https://opencode.ai/inference/go/openai/v1`，模型 `deepseek-v4.1-flash`，Key 读 `OPENCODE_API_KEY`；请求自动带 `x-opencode-session` 路由头）；默认所有长度的文本都会润色（旧配置里的 `minCharsToPolish: 4` 会自动迁移为 1）
 - **粘贴**：purego 调 CGEvent 发送 ⌘V，保留原剪贴板（TransientType 标记），无辅助功能权限时退回复制
 - **取消**：录音/处理期间全局 `Esc`（`cancelHotkey`）或面板「取消」按钮，丢弃本次录音、不粘贴也不写历史
 - **UI**：菜单栏托盘 + 下拉菜单 + 面板 + 录音胶囊浮窗（`NoActivate` 不抢焦点）

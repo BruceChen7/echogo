@@ -21,13 +21,15 @@ import (
 	"unicode/utf8"
 
 	"github.com/coder/websocket"
+
+	"echogo/internal/dsp"
+	"echogo/internal/vad"
 )
 
 const (
 	SampleRate = 16000
 	// liveResultTimeout bounds waiting for transcription.completed after transcription.done.
 	liveResultTimeout = 20 * time.Second
-	finalTimeout      = 120 * time.Second
 	connectTimeout    = 15 * time.Second
 	maxQueuedChunks   = 256
 )
@@ -378,26 +380,36 @@ func (r *Runtime) Transcribe(ctx context.Context, pcm []byte, opts StreamOptions
 }
 
 func transcribePCM(ctx context.Context, ep endpoint, pcm []byte, language, prompt string) (string, error) {
-	text, err := transcribePCMOnce(ctx, ep, pcm, language, prompt)
-	if err != nil {
-		return text, err
+	prepared := dsp.ProcessFile(pcm, SampleRate, vad.Defaults())
+	if !prepared.Analysis.Speech {
+		return "", nil
 	}
 	terms := promptTerms(prompt)
-	if len(terms) == 0 {
-		return text, nil
+	var parts []string
+	for _, chunk := range splitChunks(prepared.PCM) {
+		if !vad.Analyze(chunk, SampleRate, vad.Defaults()).Speech {
+			continue
+		}
+		text, err := transcribePCMOnce(ctx, ep, chunk, language, prompt)
+		if err != nil {
+			return "", err
+		}
+		if len(terms) > 0 {
+			text = trimEcho(ctx, ep, chunk, language, terms, text)
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		parts = append(parts, text)
 	}
-	text = trimEcho(ctx, ep, pcm, language, terms, text)
-	if err := ctx.Err(); err != nil {
-		return "", err
-	}
-	return text, nil
+	return joinParts(parts), nil
 }
 
 func transcribePCMOnce(ctx context.Context, ep endpoint, pcm []byte, language, prompt string) (string, error) {
 	if len(pcm) == 0 {
 		return "", nil
 	}
-	fctx, cancel := context.WithTimeout(ctx, finalTimeout)
+	fctx, cancel := context.WithTimeout(ctx, finalTimeoutFor(pcm))
 	defer cancel()
 	seconds := float64(len(pcm)/2) / SampleRate
 	maxTokens := int(math.Ceil(seconds*28)) + 64

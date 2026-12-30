@@ -3,10 +3,12 @@ package omni
 import (
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +22,19 @@ import (
 
 	"github.com/coder/websocket"
 )
+
+func speechPCM(seconds int) []byte {
+	n := SampleRate * seconds
+	pcm := make([]byte, n*2)
+	for i := range n {
+		if i%SampleRate >= SampleRate*4/5 {
+			continue
+		}
+		v := int16(9000 * math.Sin(2*math.Pi*440*float64(i)/SampleRate))
+		binary.LittleEndian.PutUint16(pcm[i*2:], uint16(v))
+	}
+	return pcm
+}
 
 func endpointOf(t *testing.T, srv *httptest.Server) endpoint {
 	t.Helper()
@@ -104,12 +119,13 @@ func TestStreamPartialAndLiveResult(t *testing.T) {
 	}
 	defer s.Close()
 
-	if err := s.Send(make([]byte, 400)); err != nil {
+	speech := speechPCM(1)
+	if err := s.Send(speech[:400]); err != nil {
 		t.Fatal(err)
 	}
 	// 16-bit PCM: 3200 bytes takes 8 chunks of 400 bytes.
-	for i := 0; i < 7; i++ {
-		if err := s.Send(make([]byte, 400)); err != nil {
+	for i := 1; i < 8; i++ {
+		if err := s.Send(speech[i*400 : (i+1)*400]); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -213,7 +229,8 @@ func TestStreamFallsBackToFileTranscription(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Send(make([]byte, 640)); err != nil {
+	input := speechPCM(1)
+	if err := s.Send(input); err != nil {
 		t.Fatal(err)
 	}
 	// Give the writer a moment so preview is live, then break the socket path at Finish.
@@ -227,7 +244,7 @@ func TestStreamFallsBackToFileTranscription(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if gotPrompt != "VoxtNew" || gotLang != "en" || gotFile != 44+640 {
+	if gotPrompt != "VoxtNew" || gotLang != "en" || gotFile != 44+len(input) {
 		t.Errorf("final request: prompt=%q lang=%q file=%d", gotPrompt, gotLang, gotFile)
 	}
 }
@@ -424,8 +441,11 @@ func TestStreamPrefersOfflineFinalAndFallsBackToLive(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Send(make([]byte, 640)); err != nil {
-			t.Fatal(err)
+		audio := speechPCM(1)
+		for off := 0; off < len(audio); off += 3200 {
+			if err := s.Send(audio[off:min(off+3200, len(audio))]); err != nil {
+				t.Fatal(err)
+			}
 		}
 		text, err = s.Finish(context.Background())
 		if err != nil {
@@ -506,7 +526,7 @@ func TestTranscribePCMEchoGuard(t *testing.T) {
 			}
 			return "我们今天讨论模型。Voxt，Omni，SGLang。", http.StatusOK
 		})
-		got, err := transcribePCM(ctx, endpointOf(t, srv), make([]byte, 640), "zh", terms)
+		got, err := transcribePCM(ctx, endpointOf(t, srv), speechPCM(1), "zh", terms)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -525,7 +545,7 @@ func TestTranscribePCMEchoGuard(t *testing.T) {
 			}
 			return "嗯。Voxt，Omni，SGLang。", http.StatusOK
 		})
-		got, err := transcribePCM(ctx, endpointOf(t, srv), make([]byte, 640), "zh", terms)
+		got, err := transcribePCM(ctx, endpointOf(t, srv), speechPCM(1), "zh", terms)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -538,7 +558,7 @@ func TestTranscribePCMEchoGuard(t *testing.T) {
 		srv, calls, _ := serve(t, func(prompt string) (string, int) {
 			return "我们用 Omni。", http.StatusOK
 		})
-		got, err := transcribePCM(ctx, endpointOf(t, srv), make([]byte, 640), "zh", terms)
+		got, err := transcribePCM(ctx, endpointOf(t, srv), speechPCM(1), "zh", terms)
 		if err != nil {
 			t.Fatal(err)
 		}

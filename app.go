@@ -31,6 +31,7 @@ import (
 	"echogo/internal/pipeline"
 	"echogo/internal/polish"
 	"echogo/internal/tinyasr"
+	"echogo/internal/vad"
 	"echogo/internal/wav"
 )
 
@@ -490,6 +491,7 @@ func (c *Controller) runSession(id int64, stopCh, cancelCh <-chan struct{}, ctx 
 		pending  [][]byte
 		lastLoud atomic.Int64
 		frames   atomic.Int64
+		speech   = vad.NewDetector(omni.SampleRate, vad.Defaults())
 	)
 	lastLoud.Store(time.Now().UnixNano())
 
@@ -498,19 +500,12 @@ func (c *Controller) runSession(id int64, stopCh, cancelCh <-chan struct{}, ctx 
 			return
 		}
 		pcm := make([]byte, len(samples)*2)
-		var peak float64
 		for i, s := range samples {
 			binary.LittleEndian.PutUint16(pcm[i*2:], uint16(s))
-			v := float64(s) / 32768
-			if v < 0 {
-				v = -v
-			}
-			if v > peak {
-				peak = v
-			}
 		}
 		frames.Add(int64(len(samples)))
-		if peak > 0.05 {
+		speech.Write(pcm)
+		if speech.Speaking() {
 			lastLoud.Store(time.Now().UnixNano())
 		}
 		wavMu.Lock()
