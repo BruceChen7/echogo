@@ -3,12 +3,10 @@ package omni
 import (
 	"context"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -21,19 +19,12 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"echogo/internal/testaudio"
 )
 
 func speechPCM(seconds int) []byte {
-	n := SampleRate * seconds
-	pcm := make([]byte, n*2)
-	for i := range n {
-		if i%SampleRate >= SampleRate*4/5 {
-			continue
-		}
-		v := int16(9000 * math.Sin(2*math.Pi*440*float64(i)/SampleRate))
-		binary.LittleEndian.PutUint16(pcm[i*2:], uint16(v))
-	}
-	return pcm
+	return testaudio.SpeechPCM(seconds, 9000)
 }
 
 func endpointOf(t *testing.T, srv *httptest.Server) endpoint {
@@ -460,6 +451,48 @@ func TestStreamPrefersOfflineFinalAndFallsBackToLive(t *testing.T) {
 	}
 	if text, done := run(t, http.StatusInternalServerError, ""); text != "实时结果" || !done {
 		t.Errorf("live fallback: text=%q liveDone=%v", text, done)
+	}
+}
+
+func TestStreamSendWhileFinishDoesNotRace(t *testing.T) {
+	mux := http.NewServeMux()
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	mux.HandleFunc("/v1/realtime", func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		ctx := context.Background()
+		if _, _, err := conn.Read(ctx); err != nil {
+			return
+		}
+		_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"transcription_session.updated","session_id":"s"}`))
+		for {
+			if _, _, err := conn.Read(ctx); err != nil {
+				return
+			}
+		}
+	})
+	mux.HandleFunc("/v1/audio/transcriptions", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"type\":\"transcript.text.done\",\"text\":\"完成\"}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	})
+	s, err := dialStream(context.Background(), endpointOf(t, srv), StreamOptions{Language: "zh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	audio := speechPCM(1)
+	for off := 0; off < len(audio); off += 3200 {
+		if err := s.Send(audio[off:min(off+3200, len(audio))]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.Finish(context.Background())
+	if err != nil || got != "完成" {
+		t.Fatalf("finish = %q, %v", got, err)
 	}
 }
 

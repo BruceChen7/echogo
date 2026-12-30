@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"os"
+	"sync"
 )
 
 const (
@@ -13,6 +14,7 @@ const (
 )
 
 type Writer struct {
+	mu     sync.Mutex
 	f      *os.File
 	buf    *bufio.Writer
 	frames int64
@@ -57,6 +59,11 @@ func (w *Writer) writeHeader(dataBytes uint32) error {
 }
 
 func (w *Writer) WritePCM(pcm []byte) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return errors.New("wav: writer closed")
+	}
 	if len(pcm)%2 != 0 {
 		pcm = pcm[:len(pcm)-1]
 	}
@@ -68,10 +75,14 @@ func (w *Writer) WritePCM(pcm []byte) error {
 }
 
 func (w *Writer) Duration() int64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	return w.frames * 1000 / Rate
 }
 
 func (w *Writer) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.closed {
 		return nil
 	}

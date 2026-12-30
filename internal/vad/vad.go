@@ -1,5 +1,3 @@
-// Package vad is a conservative energy voice activity detector for PCM16 mono
-// audio, adapted from Voxt's pure-DSP detector.
 package vad
 
 import (
@@ -18,7 +16,7 @@ const (
 	stationaryOfflineMS = 500
 	stationaryMS        = 2500
 	stationarySpreadDB  = 4.0
-	stationaryCeilDB    = -24.0
+	stationaryCeilDB    = -50.0
 )
 
 type Params struct {
@@ -28,13 +26,6 @@ type Params struct {
 	MinLevelDB  float64
 	OnsetMS     int
 	HangoverMS  int
-	LeadMS      int
-	TailMS      int
-	LongGapMS   int
-	GapKeepMS   int
-	MinSavingMS int
-	PreRollMS   int
-	MaxHoldMS   int
 	InitFloorDB float64
 }
 
@@ -43,16 +34,9 @@ func Defaults() Params {
 		FrameMS:     20,
 		OnsetDB:     10,
 		OffsetDB:    6,
-		MinLevelDB:  -60,
+		MinLevelDB:  -75,
 		OnsetMS:     60,
 		HangoverMS:  300,
-		LeadMS:      300,
-		TailMS:      300,
-		LongGapMS:   1000,
-		GapKeepMS:   400,
-		MinSavingMS: 500,
-		PreRollMS:   300,
-		MaxHoldMS:   5000,
 		InitFloorDB: -50,
 	}
 }
@@ -85,14 +69,6 @@ func (p Params) Resolved() Params {
 	negF(&p.InitFloorDB, d.InitFloorDB)
 	pos(&p.OnsetMS, d.OnsetMS)
 	pos(&p.HangoverMS, d.HangoverMS)
-	pos(&p.LeadMS, d.LeadMS)
-	pos(&p.TailMS, d.TailMS)
-	pos(&p.LongGapMS, d.LongGapMS)
-	pos(&p.GapKeepMS, d.GapKeepMS)
-	p.GapKeepMS = min(p.GapKeepMS, p.LongGapMS)
-	pos(&p.MinSavingMS, d.MinSavingMS)
-	pos(&p.PreRollMS, d.PreRollMS)
-	pos(&p.MaxHoldMS, d.MaxHoldMS)
 	return p
 }
 
@@ -102,8 +78,6 @@ type Analysis struct {
 	Segments []Segment
 	Speech   bool
 	FloorDB  float64
-	PeakDB   float64
-	Samples  int
 }
 
 func Analyze(pcm []byte, rate int, p Params) Analysis {
@@ -118,9 +92,9 @@ func Analyze(pcm []byte, rate int, p Params) Analysis {
 	for _, e := range levels {
 		d.step(e)
 	}
-	a := Analysis{FloorDB: d.floor, PeakDB: d.peak, Samples: n}
+	a := Analysis{FloorDB: d.floor}
 	a.Segments = append(a.Segments, d.segs...)
-	if d.speaking {
+	if d.speaking() {
 		a.Segments = append(a.Segments, Segment{d.segStart, n})
 	}
 	a.Speech = len(a.Segments) > 0
@@ -140,7 +114,7 @@ func initialFloor(levels []float64, init float64, minFlat int) float64 {
 	slices.Sort(s)
 	p10 := s[int(float64(len(s)-1)*floorPercentile)]
 	p90 := s[int(float64(len(s)-1)*0.90)]
-	if len(s) >= minFlat && p90-p10 <= stationarySpreadDB && p90 <= stationaryCeilDB {
+	if len(s) >= minFlat && p10 <= stationaryCeilDB && p90-p10 <= stationarySpreadDB && p90 <= stationaryCeilDB {
 		return p10
 	}
 	return min(p10, init)
@@ -163,6 +137,15 @@ func frameDB(b []byte) float64 {
 	return max(10*math.Log10(ms), minDB)
 }
 
+type detectorState uint8
+
+const (
+	stateSilence detectorState = iota
+	stateOnset
+	stateSpeech
+	stateHangover
+)
+
 type Detector struct {
 	p         Params
 	rate      int
@@ -171,21 +154,19 @@ type Detector struct {
 	hangN     int
 	riseAlpha float64
 
+	state     detectorState
 	floor     float64
-	peak      float64
 	pos       int
 	rem       []byte
 	recent    []float64
 	recentPos int
 	recentN   int
-	speaking  bool
-	run       int
+	onsetRun  int
 	runStart  int
 	segStart  int
 	lastEnd   int
-	hang      int
+	hangRuns  int
 	segs      []Segment
-	first     int
 }
 
 func NewDetector(rate int, p Params) *Detector {
@@ -202,10 +183,9 @@ func NewDetector(rate int, p Params) *Detector {
 		onsetN:    frames(p.OnsetMS),
 		hangN:     frames(p.HangoverMS),
 		riseAlpha: 1 - math.Exp(-float64(p.FrameMS)/riseTauMS),
+		state:     stateSilence,
 		floor:     p.InitFloorDB,
-		peak:      minDB,
 		recent:    make([]float64, frames(stationaryMS)),
-		first:     -1,
 	}
 }
 
@@ -228,10 +208,11 @@ func (d *Detector) Write(pcm []byte) {
 	d.rem = append(d.rem, pcm...)
 }
 
+func (d *Detector) transition(to detectorState) { d.state = to }
+
 func (d *Detector) step(e float64) {
 	start, end := d.pos, d.pos+d.frame
 	d.pos = end
-	d.peak = max(d.peak, e)
 	if len(d.recent) > 0 {
 		d.recent[d.recentPos] = e
 		d.recentPos = (d.recentPos + 1) % len(d.recent)
@@ -239,35 +220,109 @@ func (d *Detector) step(e float64) {
 			d.recentN++
 		}
 	}
-	if d.speaking {
-		if winMin, ok := d.stationaryFloor(); ok && winMin > d.floor {
-			d.floor = winMin
-		}
-		if e >= d.floor+d.p.OffsetDB && e > d.p.MinLevelDB {
-			d.lastEnd, d.hang = end, 0
-		} else if d.hang++; d.hang >= d.hangN {
-			d.segs = append(d.segs, Segment{d.segStart, d.lastEnd})
-			d.speaking, d.run = false, 0
-		}
-		if e < d.floor && e > digitalSilenceDB {
-			d.floor += (e - d.floor) * fallRate
+	switch d.state {
+	case stateSilence:
+		d.handleSilence(e, start, end)
+	case stateOnset:
+		d.handleOnset(e, start, end)
+	case stateSpeech:
+		d.handleSpeech(e, end)
+	case stateHangover:
+		d.handleHangover(e, end)
+	default:
+		d.transition(stateSilence)
+	}
+}
+
+func (d *Detector) handleSilence(e float64, start, end int) {
+	if d.aboveOnset(e) {
+		d.runStart = start
+		d.onsetRun = 1
+		if d.onsetRun >= d.onsetN {
+			d.beginSpeech(end)
+		} else {
+			d.transition(stateOnset)
 		}
 		return
 	}
-	if e > d.floor+d.p.OnsetDB && e > d.p.MinLevelDB {
-		if d.run == 0 {
-			d.runStart = start
-		}
-		if d.run++; d.run >= d.onsetN {
-			d.speaking = true
-			d.segStart, d.lastEnd, d.hang = d.runStart, end, 0
-			if d.first < 0 {
-				d.first = d.runStart
-			}
+	d.trackSilenceFloor(e)
+}
+
+func (d *Detector) handleOnset(e float64, _ int, end int) {
+	if d.aboveOnset(e) {
+		d.onsetRun++
+		if d.onsetRun >= d.onsetN {
+			d.beginSpeech(end)
 		}
 		return
 	}
-	d.run = 0
+	d.onsetRun = 0
+	d.trackSilenceFloor(e)
+	d.transition(stateSilence)
+}
+
+func (d *Detector) handleSpeech(e float64, end int) {
+	if winMin, ok := d.stationaryFloor(); ok && winMin > d.floor {
+		d.floor = winMin
+	}
+	if d.aboveOffset(e) {
+		d.lastEnd = end
+		return
+	}
+	d.hangRuns = 1
+	if d.hangRuns >= d.hangN {
+		d.finishSpeech()
+		d.trackSpeechFloor(e)
+		d.transition(stateSilence)
+		return
+	}
+	d.trackSpeechFloor(e)
+	d.transition(stateHangover)
+}
+
+func (d *Detector) handleHangover(e float64, end int) {
+	if winMin, ok := d.stationaryFloor(); ok && winMin > d.floor {
+		d.floor = winMin
+	}
+	if d.aboveOffset(e) {
+		d.lastEnd = end
+		d.hangRuns = 0
+		d.transition(stateSpeech)
+		return
+	}
+	d.hangRuns++
+	if d.hangRuns >= d.hangN {
+		d.finishSpeech()
+		d.trackSpeechFloor(e)
+		d.transition(stateSilence)
+		return
+	}
+	d.trackSpeechFloor(e)
+}
+
+func (d *Detector) aboveOnset(e float64) bool {
+	return e > d.floor+d.p.OnsetDB && e > d.p.MinLevelDB
+}
+
+func (d *Detector) aboveOffset(e float64) bool {
+	return e >= d.floor+d.p.OffsetDB && e > d.p.MinLevelDB
+}
+
+func (d *Detector) beginSpeech(end int) {
+	d.segStart = d.runStart
+	d.lastEnd = end
+	d.hangRuns = 0
+	d.onsetRun = 0
+	d.transition(stateSpeech)
+}
+
+func (d *Detector) finishSpeech() {
+	d.segs = append(d.segs, Segment{d.segStart, d.lastEnd})
+	d.onsetRun = 0
+	d.hangRuns = 0
+}
+
+func (d *Detector) trackSilenceFloor(e float64) {
 	switch {
 	case e <= digitalSilenceDB:
 	case e < d.floor:
@@ -277,18 +332,17 @@ func (d *Detector) step(e float64) {
 	}
 }
 
-func (d *Detector) Speaking() bool { return d.speaking }
-func (d *Detector) Heard() bool    { return d.first >= 0 }
-
-func (d *Detector) Segments() []Segment {
-	s := slices.Clone(d.segs)
-	if d.speaking {
-		s = append(s, Segment{d.segStart, d.pos})
+func (d *Detector) trackSpeechFloor(e float64) {
+	if e < d.floor && e > digitalSilenceDB {
+		d.floor += (e - d.floor) * fallRate
 	}
-	return s
 }
 
-func (d *Detector) FloorDB() float64 { return d.floor }
+func (d *Detector) speaking() bool {
+	return d.state == stateSpeech || d.state == stateHangover
+}
+
+func (d *Detector) Speaking() bool { return d.speaking() }
 
 func (d *Detector) stationaryFloor() (float64, bool) {
 	if len(d.recent) == 0 || d.recentN < len(d.recent) {
@@ -310,21 +364,3 @@ func (d *Detector) stationaryFloor() (float64, bool) {
 }
 
 func LevelDB(pcm []byte) float64 { return frameDB(pcm) }
-
-func Merge(a, b Analysis) Analysis {
-	m := Analysis{FloorDB: a.FloorDB, PeakDB: max(a.PeakDB, b.PeakDB), Samples: max(a.Samples, b.Samples)}
-	all := append(slices.Clone(a.Segments), b.Segments...)
-	slices.SortFunc(all, func(x, y Segment) int { return x.Start - y.Start })
-	for _, s := range all {
-		if s.End <= s.Start {
-			continue
-		}
-		if n := len(m.Segments); n > 0 && s.Start <= m.Segments[n-1].End {
-			m.Segments[n-1].End = max(m.Segments[n-1].End, s.End)
-			continue
-		}
-		m.Segments = append(m.Segments, s)
-	}
-	m.Speech = len(m.Segments) > 0
-	return m
-}

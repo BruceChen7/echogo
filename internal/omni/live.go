@@ -381,7 +381,7 @@ func (s *Stream) finishLive(ctx context.Context) (string, bool) {
 }
 
 func (s *Stream) finalHTTP(ctx context.Context, pcm []byte) (string, error) {
-	return transcribePCM(ctx, s.ep, pcm, s.language, s.prompt)
+	return transcribeOwnedPCM(ctx, s.ep, pcm, s.language, s.prompt)
 }
 
 func (r *Runtime) Transcribe(ctx context.Context, pcm []byte, opts StreamOptions) (string, error) {
@@ -394,14 +394,23 @@ func (r *Runtime) Transcribe(ctx context.Context, pcm []byte, opts StreamOptions
 }
 
 func transcribePCM(ctx context.Context, ep endpoint, pcm []byte, language, prompt string) (string, error) {
-	prepared := dsp.ProcessFile(pcm, SampleRate, vad.Defaults())
+	n := len(pcm) / 2 * 2
+	owned := append([]byte(nil), pcm[:n]...)
+	return transcribeOwnedPCM(ctx, ep, owned, language, prompt)
+}
+
+func transcribeOwnedPCM(ctx context.Context, ep endpoint, pcm []byte, language, prompt string) (string, error) {
+	prepared := dsp.ProcessFileInPlace(pcm, SampleRate, vad.Defaults())
 	if !prepared.Analysis.Speech {
 		return "", nil
 	}
 	terms := promptTerms(prompt)
 	var parts []string
+	offset := 0
 	for _, chunk := range splitChunks(prepared.PCM) {
-		if !vad.Analyze(chunk, SampleRate, vad.Defaults()).Speech {
+		samples := len(chunk) / 2
+		if !speechInRange(prepared.Analysis.Segments, offset, offset+samples) {
+			offset += samples
 			continue
 		}
 		text, err := transcribePCMOnce(ctx, ep, chunk, language, prompt)
@@ -415,8 +424,18 @@ func transcribePCM(ctx context.Context, ep endpoint, pcm []byte, language, promp
 			return "", err
 		}
 		parts = append(parts, text)
+		offset += samples
 	}
 	return joinParts(parts), nil
+}
+
+func speechInRange(segments []vad.Segment, from, to int) bool {
+	for _, s := range segments {
+		if s.Start < to && s.End > from {
+			return true
+		}
+	}
+	return false
 }
 
 func transcribePCMOnce(ctx context.Context, ep endpoint, pcm []byte, language, prompt string) (string, error) {

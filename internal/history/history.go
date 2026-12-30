@@ -42,18 +42,18 @@ type Result struct {
 	Time    string
 }
 
-var (
-	mu     sync.Mutex
-	lastID atomic.Int64
+type historyCacheEntry struct {
+	path    string
+	mod     time.Time
+	size    int64
+	entries []Entry
+}
 
-	cache struct {
-		mu      sync.Mutex
-		path    string
-		mod     time.Time
-		size    int64
-		entries []Entry
-		valid   bool
-	}
+var (
+	mu      sync.Mutex
+	lastID  atomic.Int64
+	cacheMu sync.Mutex
+	cache   historyCacheEntry
 )
 
 func NewID(now time.Time) string {
@@ -86,22 +86,18 @@ func List(path string) []Entry {
 		invalidateCache(path)
 		return nil
 	}
-	cache.mu.Lock()
-	if cache.valid && cache.path == path && cache.mod.Equal(fi.ModTime()) && cache.size == fi.Size() {
+	cacheMu.Lock()
+	if cache.path == path && cache.mod.Equal(fi.ModTime()) && cache.size == fi.Size() {
 		out := append([]Entry(nil), cache.entries...)
-		cache.mu.Unlock()
+		cacheMu.Unlock()
 		return out
 	}
-	cache.mu.Unlock()
+	cacheMu.Unlock()
 	all := parseList(f)
-	cache.mu.Lock()
-	cache.path = path
-	cache.mod = fi.ModTime()
-	cache.size = fi.Size()
-	cache.entries = all
-	cache.valid = true
+	cacheMu.Lock()
+	cache = historyCacheEntry{path: path, mod: fi.ModTime(), size: fi.Size(), entries: all}
 	out := append([]Entry(nil), all...)
-	cache.mu.Unlock()
+	cacheMu.Unlock()
 	return out
 }
 
@@ -130,12 +126,11 @@ func parseList(f *os.File) []Entry {
 }
 
 func invalidateCache(path string) {
-	cache.mu.Lock()
+	cacheMu.Lock()
 	if cache.path == path {
-		cache.valid = false
-		cache.entries = nil
+		cache = historyCacheEntry{}
 	}
-	cache.mu.Unlock()
+	cacheMu.Unlock()
 }
 
 func writeAll(path string, entries []Entry) error {
@@ -216,10 +211,8 @@ func Append(path string, e Entry) error {
 	if err != nil {
 		return err
 	}
+	line = append(line, '\n')
 	if _, err := f.Write(line); err != nil {
-		return err
-	}
-	if _, err := f.Write([]byte{'\n'}); err != nil {
 		return err
 	}
 	invalidateCache(path)

@@ -1,5 +1,3 @@
-// Package dsp prepares microphone PCM for speech recognition: a 4th-order
-// high-pass filter, conservative speech gain and a peak limiter.
 package dsp
 
 import (
@@ -16,123 +14,68 @@ const (
 	fullScale         = 32768.0
 	minGainDB         = 0.5
 	speechPercentile  = 0.99
+
+	targetDB    = -23
+	maxGainDB   = 12
+	loudDB      = -12
+	maxCutDB    = 6
+	noiseCeilDB = -50
+	ceilingDB   = -1
+	limitDB     = 6
+	releaseMS   = 50
 )
-
-type Params struct {
-	HighPassHz                      float64
-	TargetDB, MaxGainDB             float64
-	LoudDB, MaxCutDB                float64
-	NoiseCeilDB, CeilingDB, LimitDB float64
-	ReleaseMS                       int
-}
-
-func Defaults() Params {
-	return Params{
-		HighPassHz:  DefaultHighPassHz,
-		TargetDB:    -23,
-		MaxGainDB:   12,
-		LoudDB:      -12,
-		MaxCutDB:    6,
-		NoiseCeilDB: -50,
-		CeilingDB:   -1,
-		LimitDB:     6,
-		ReleaseMS:   50,
-	}
-}
-
-func (p Params) Resolved() Params {
-	d := Defaults()
-	pos := func(v *float64, def, hi float64) {
-		if !(*v > 0) || *v > hi {
-			*v = def
-		}
-	}
-	neg := func(v *float64, def float64) {
-		if !(*v < 0) || *v < minDB {
-			*v = def
-		}
-	}
-	pos(&p.HighPassHz, d.HighPassHz, 1000)
-	neg(&p.TargetDB, d.TargetDB)
-	pos(&p.MaxGainDB, d.MaxGainDB, 40)
-	neg(&p.LoudDB, d.LoudDB)
-	p.LoudDB = max(p.LoudDB, p.TargetDB)
-	pos(&p.MaxCutDB, d.MaxCutDB, 40)
-	neg(&p.NoiseCeilDB, d.NoiseCeilDB)
-	neg(&p.CeilingDB, d.CeilingDB)
-	pos(&p.LimitDB, d.LimitDB, 40)
-	if p.ReleaseMS <= 0 {
-		p.ReleaseMS = d.ReleaseMS
-	}
-	return p
-}
-
-func (p Params) GainFor(speechDB, floorDB, peakDB float64) float64 {
-	var g float64
-	switch {
-	case speechDB <= minDB || math.IsNaN(speechDB):
-		return 0
-	case speechDB < p.TargetDB:
-		g = min(p.TargetDB-speechDB, p.MaxGainDB, p.NoiseCeilDB-floorDB, p.CeilingDB+p.LimitDB-peakDB)
-		g = max(g, 0)
-	case speechDB > p.LoudDB:
-		g = max(p.LoudDB-speechDB, -p.MaxCutDB)
-	}
-	if math.Abs(g) < minGainDB {
-		return 0
-	}
-	return g
-}
 
 type File struct {
 	PCM      []byte
 	Analysis vad.Analysis
-	Filtered vad.Analysis
-	SpeechDB float64
-	PeakDB   float64
-	FloorDB  float64
-	GainDB   float64
-	Limited  int
-	Clipped  int
 }
 
-// ProcessFile filters and levels pcm in place and returns the same slice.
 func ProcessFile(pcm []byte, rate int, vp vad.Params) File {
+	n := len(pcm) / 2 * 2
+	buf := append([]byte(nil), pcm[:n]...)
+	return ProcessFileInPlace(buf, rate, vp)
+}
+
+func ProcessFileInPlace(pcm []byte, rate int, vp vad.Params) File {
 	if rate <= 0 {
 		rate = DefaultRate
 	}
-	p := Defaults().Resolved()
 	n := len(pcm) / 2 * 2
-	src := pcm[:n]
-	hp := NewHighPass(rate, p.HighPassHz)
-	out := hp.ProcessInPlace(src)
+	out := pcm[:n]
+	hp := NewHighPass(rate, DefaultHighPassHz)
+	out = hp.processInPlace(out)
 
 	resolved := vp.Resolved()
 	an := vad.Analyze(out, rate, resolved)
 	speechDB, peakDB := measureSpeech(out, rate, an, resolved)
 
-	rep := File{
-		Analysis: an,
-		Filtered: an,
-		FloorDB:  an.FloorDB,
-		SpeechDB: speechDB,
-		PeakDB:   peakDB,
-		PCM:      out,
-		Clipped:  hp.Clipped,
-	}
-	gainDB := p.GainFor(speechDB, an.FloorDB, peakDB)
-	rep.GainDB = gainDB
+	rep := File{Analysis: an, PCM: out}
+	gainDB := speechGainDB(speechDB, an.FloorDB, peakDB)
 	if gainDB != 0 {
 		gain := dbToGain(gainDB)
-		lim := newLimiter(rate, p.CeilingDB, p.ReleaseMS)
+		lim := newLimiter(rate, ceilingDB, releaseMS)
 		for i := range n / 2 {
-			v := lim.step(sample(out, i) * gain)
-			s, _ := toInt16(v)
-			putPCM(out, i, s)
+			putPCM(out, i, toInt16(lim.step(sample(out, i)*gain)))
 		}
-		rep.Limited = lim.n
 	}
 	return rep
+}
+
+func speechGainDB(speechDB, floorDB, peakDB float64) float64 {
+	var g float64
+	switch {
+	case speechDB <= minDB || math.IsNaN(speechDB):
+		return 0
+	case speechDB < targetDB:
+		g = min(targetDB-speechDB, maxGainDB, noiseCeilDB-floorDB, ceilingDB+limitDB-peakDB)
+		g = max(g, 0)
+	case speechDB > loudDB:
+		g = max(loudDB-speechDB, -maxCutDB)
+	}
+	if math.Abs(g) < minGainDB {
+		return 0
+	}
+	return g
 }
 
 func sample(pcm []byte, i int) float64 {
@@ -143,17 +86,17 @@ func putPCM(pcm []byte, i int, v int16) {
 	binary.LittleEndian.PutUint16(pcm[i*2:], uint16(v))
 }
 
-func toInt16(v float64) (int16, bool) {
+func toInt16(v float64) int16 {
 	v = math.Round(v)
 	switch {
 	case v > math.MaxInt16:
-		return math.MaxInt16, true
+		return math.MaxInt16
 	case v < math.MinInt16:
-		return math.MinInt16, true
+		return math.MinInt16
 	case v != v:
-		return 0, true
+		return 0
 	}
-	return int16(v), false
+	return int16(v)
 }
 
 func dbToGain(db float64) float64 { return math.Pow(10, db/20) }
@@ -214,7 +157,6 @@ func measureSpeech(pcm []byte, rate int, an vad.Analysis, resolved vad.Params) (
 
 type limiter struct {
 	ceil, rel, g float64
-	n            int
 }
 
 func newLimiter(rate int, ceilDB float64, releaseMS int) limiter {
@@ -229,7 +171,6 @@ func (l *limiter) step(x float64) float64 {
 	l.g = 1 - (1-l.g)*l.rel
 	if a := math.Abs(x); a*l.g > l.ceil {
 		l.g = l.ceil / a
-		l.n++
 	}
 	return x * l.g
 }
@@ -272,7 +213,6 @@ type HighPass struct {
 	rate, hz float64
 	s        [2]biquad
 	primed   bool
-	Clipped  int
 }
 
 func NewHighPass(rate int, hz float64) *HighPass {
@@ -292,10 +232,10 @@ func NewHighPass(rate int, hz float64) *HighPass {
 
 func (h *HighPass) Process(pcm []byte) []byte {
 	out := append([]byte(nil), pcm[:len(pcm)/2*2]...)
-	return h.ProcessInPlace(out)
+	return h.processInPlace(out)
 }
 
-func (h *HighPass) ProcessInPlace(pcm []byte) []byte {
+func (h *HighPass) processInPlace(pcm []byte) []byte {
 	n := len(pcm) / 2
 	out := pcm[:n*2]
 	if n == 0 {
@@ -313,11 +253,7 @@ func (h *HighPass) ProcessInPlace(pcm []byte) []byte {
 	for i := range n {
 		x := float64(int16(binary.LittleEndian.Uint16(out[i*2:])))
 		y := h.s[1].step(h.s[0].step(x))
-		v, clipped := toInt16(y)
-		if clipped {
-			h.Clipped++
-		}
-		binary.LittleEndian.PutUint16(out[i*2:], uint16(v))
+		binary.LittleEndian.PutUint16(out[i*2:], uint16(toInt16(y)))
 	}
 	return out
 }

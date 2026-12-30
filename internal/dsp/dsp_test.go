@@ -1,10 +1,12 @@
 package dsp
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math"
 	"testing"
 
+	"echogo/internal/testaudio"
 	"echogo/internal/vad"
 )
 
@@ -46,41 +48,29 @@ func TestHighPassAttenuatesLowFrequency(t *testing.T) {
 	}
 }
 
-func quietSpeechWithRoomNoise(seconds int) []byte {
-	n := DefaultRate * seconds
-	pcm := make([]byte, n*2)
-	for i := range n {
-		var v float64
-		phase := i % (DefaultRate / 2)
-		if phase < DefaultRate/10 || phase >= DefaultRate/5 && phase < DefaultRate*3/10 {
-			v = 1500 * math.Sin(2*math.Pi*440*float64(i)/DefaultRate)
-		}
-		v += 20 * math.Sin(2*math.Pi*137*float64(i)/DefaultRate)
-		binary.LittleEndian.PutUint16(pcm[i*2:], uint16(int16(v)))
-	}
-	return pcm
-}
-
 func TestProcessFileBoostsQuietSpeech(t *testing.T) {
-	in := quietSpeechWithRoomNoise(1)
-	inRMS := rms(in)
+	in := testaudio.QuietSpeechWithRoomNoise(1)
+	original := append([]byte(nil), in...)
 	rep := ProcessFile(in, DefaultRate, vad.Defaults())
 	if !rep.Analysis.Speech {
 		t.Fatalf("speech not detected: %+v", rep)
 	}
-	if rep.GainDB <= 0 || len(rep.PCM) != len(in) {
-		t.Errorf("gain=%.1f len=%d want boosted same-length audio", rep.GainDB, len(rep.PCM))
+	if len(rep.PCM) != len(in) {
+		t.Errorf("len=%d want same-length audio", len(rep.PCM))
 	}
-	if rms(rep.PCM) <= inRMS {
-		t.Errorf("output rms %.4f did not exceed input %.4f", rms(rep.PCM), inRMS)
+	if !bytes.Equal(in, original) {
+		t.Errorf("ProcessFile mutated caller input")
+	}
+	if rms(rep.PCM) <= rms(original) {
+		t.Errorf("output rms %.4f did not exceed input %.4f", rms(rep.PCM), rms(original))
 	}
 }
 
 func TestProcessFileInPlace(t *testing.T) {
-	in := quietSpeechWithRoomNoise(1)
-	rep := ProcessFile(in, DefaultRate, vad.Defaults())
+	in := testaudio.QuietSpeechWithRoomNoise(1)
+	rep := ProcessFileInPlace(in, DefaultRate, vad.Defaults())
 	if len(rep.PCM) == 0 || &rep.PCM[0] != &in[0] {
-		t.Errorf("ProcessFile allocated instead of processing in place")
+		t.Errorf("ProcessFileInPlace did not reuse input buffer")
 	}
 }
 
@@ -90,8 +80,30 @@ func TestProcessFileSilence(t *testing.T) {
 	if rep.Analysis.Speech {
 		t.Errorf("silence detected as speech: %+v", rep.Analysis)
 	}
-	if rep.GainDB != 0 {
-		t.Errorf("silence gain = %.1f", rep.GainDB)
+}
+
+func TestProcessFileOddAndEmptyInput(t *testing.T) {
+	empty := ProcessFile(nil, DefaultRate, vad.Defaults())
+	if len(empty.PCM) != 0 || empty.Analysis.Speech {
+		t.Errorf("empty = %+v", empty)
+	}
+	odd := ProcessFile([]byte{1, 2, 3}, DefaultRate, vad.Defaults())
+	if len(odd.PCM) != 2 {
+		t.Errorf("odd length pcm = %d", len(odd.PCM))
+	}
+}
+
+func TestLimiterReleasesGain(t *testing.T) {
+	lim := newLimiter(DefaultRate, -1, releaseMS)
+	_ = lim.step(40000)
+	if lim.g >= 1 {
+		t.Fatalf("limiter did not reduce gain: %v", lim.g)
+	}
+	for range DefaultRate {
+		_ = lim.step(0)
+	}
+	if lim.g < 0.999 {
+		t.Errorf("limiter gain did not recover: %v", lim.g)
 	}
 }
 
