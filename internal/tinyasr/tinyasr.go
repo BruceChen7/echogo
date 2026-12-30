@@ -15,6 +15,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
+
+	"echogo/internal/dsp"
+	"echogo/internal/vad"
 )
 
 const (
@@ -205,6 +209,7 @@ type Stream struct {
 
 	writeMu     sync.Mutex
 	mu          sync.Mutex
+	bytes       int64
 	committed   []word
 	partial     []word
 	fileWords   []word
@@ -225,6 +230,11 @@ func Open(ctx context.Context, opts Options) (*Stream, error) {
 }
 
 func TranscribePCM(ctx context.Context, pcm []byte, opts Options) (string, error) {
+	prepared := dsp.ProcessFile(pcm, dsp.DefaultRate, vad.Defaults())
+	if !prepared.Analysis.Speech {
+		return "", nil
+	}
+	pcm = prepared.PCM
 	s, err := start(ctx, opts, true)
 	if err != nil {
 		return "", err
@@ -430,6 +440,7 @@ func (s *Stream) Send(pcm []byte) error {
 	if finished {
 		return errors.New("tinyasr: stream already finished")
 	}
+	sent := len(pcm)
 	for len(pcm) > 0 {
 		n, err := s.stdin.Write(pcm)
 		if err != nil {
@@ -437,6 +448,9 @@ func (s *Stream) Send(pcm []byte) error {
 		}
 		pcm = pcm[n:]
 	}
+	s.mu.Lock()
+	s.bytes += int64(sent)
+	s.mu.Unlock()
 	return nil
 }
 
@@ -444,12 +458,15 @@ func (s *Stream) Finish(ctx context.Context) (string, error) {
 	s.finishOnce.Do(func() {
 		s.mu.Lock()
 		s.finished = true
+		limit := 60*time.Second + time.Duration(s.bytes/2)*time.Second/dsp.DefaultRate
 		s.mu.Unlock()
+		fctx, cancel := context.WithTimeout(ctx, limit)
+		defer cancel()
 		_ = s.stdin.Close()
 		timedOut := false
 		select {
 		case <-s.done:
-		case <-ctx.Done():
+		case <-fctx.Done():
 			timedOut = true
 			if s.cmd.Process != nil {
 				_ = s.cmd.Process.Kill()
@@ -457,7 +474,7 @@ func (s *Stream) Finish(ctx context.Context) (string, error) {
 			<-s.done
 		}
 		if timedOut {
-			s.finishErr = ctx.Err()
+			s.finishErr = fctx.Err()
 			if s.finishErr == nil {
 				s.finishErr = context.DeadlineExceeded
 			}

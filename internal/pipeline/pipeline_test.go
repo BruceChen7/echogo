@@ -163,6 +163,21 @@ func TestProcessFallsBackToRawOnPolishError(t *testing.T) {
 	}
 }
 
+func TestProcessTextSkipsPasteForEmptyFinal(t *testing.T) {
+	called := false
+	p := Processor{Paster: func(string, int, time.Duration) (paste.Outcome, error) {
+		called = true
+		return paste.Pasted, nil
+	}}
+	res, err := p.ProcessText(context.Background(), "   ", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if called || res.Final != "" || res.Outcome != "" {
+		t.Errorf("empty final pasted: %+v called=%v", res, called)
+	}
+}
+
 func TestProcessPropagatesErrors(t *testing.T) {
 	recErr := errors.New("asr failed")
 	p := Processor{}

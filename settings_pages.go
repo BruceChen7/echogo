@@ -566,7 +566,7 @@ func (c *Controller) settingsDictMain(cx *core.Scope) core.Node {
 		)
 		return settingsPageNode("settings-page-dict", children...)
 	}
-	snap := c.dictSnapshot()
+	snap := c.dictViewSnapshot()
 	active := snap.ActiveGroupID
 	groupName := dictGroupName(snap, active)
 	if groupName == "" {
@@ -763,8 +763,7 @@ func (c *Controller) settingsHistoryMain(cx *core.Scope) core.Node {
 	}
 	hits := 0
 	if c.dictStore != nil {
-		_ = c.dictRev.Get()
-		for _, e := range c.dictStore.Snapshot().Entries {
+		for _, e := range c.dictViewSnapshot().Entries {
 			hits += e.Hits
 		}
 	}

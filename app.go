@@ -31,6 +31,7 @@ import (
 	"echogo/internal/pipeline"
 	"echogo/internal/polish"
 	"echogo/internal/tinyasr"
+	"echogo/internal/vad"
 	"echogo/internal/wav"
 )
 
@@ -483,13 +484,17 @@ func (c *Controller) runSession(id int64, stopCh, cancelCh <-chan struct{}, ctx 
 		liveCh <- openResult{live: s, err: err}
 	}()
 
+	const maxPendingChunks = 600
 	var (
-		wavMu    sync.Mutex
-		liveMu   sync.Mutex
-		live     liveSession
-		pending  [][]byte
-		lastLoud atomic.Int64
-		frames   atomic.Int64
+		wavMu       sync.Mutex
+		liveMu      sync.Mutex
+		live        liveSession
+		pending     [][]byte
+		pendingHead int
+		pcmBuf      []byte
+		lastLoud    atomic.Int64
+		frames      atomic.Int64
+		speech      = vad.NewDetector(omni.SampleRate, vad.Defaults())
 	)
 	lastLoud.Store(time.Now().UnixNano())
 
@@ -497,20 +502,25 @@ func (c *Controller) runSession(id int64, stopCh, cancelCh <-chan struct{}, ctx 
 		if len(samples) == 0 {
 			return
 		}
-		pcm := make([]byte, len(samples)*2)
-		var peak float64
+		n := len(samples) * 2
+		if cap(pcmBuf) < n {
+			pcmBuf = make([]byte, n)
+		}
+		pcm := pcmBuf[:n]
+		peak := 0
 		for i, s := range samples {
 			binary.LittleEndian.PutUint16(pcm[i*2:], uint16(s))
-			v := float64(s) / 32768
-			if v < 0 {
-				v = -v
+			a := int(s)
+			if a < 0 {
+				a = -a
 			}
-			if v > peak {
-				peak = v
+			if a > peak {
+				peak = a
 			}
 		}
 		frames.Add(int64(len(samples)))
-		if peak > 0.05 {
+		speech.Write(pcm)
+		if speech.Speaking() || peak > 655 {
 			lastLoud.Store(time.Now().UnixNano())
 		}
 		wavMu.Lock()
@@ -520,9 +530,17 @@ func (c *Controller) runSession(id int64, stopCh, cancelCh <-chan struct{}, ctx 
 		if live != nil {
 			_ = live.Send(pcm)
 		} else {
-			pending = append(pending, pcm)
-			if len(pending) > 1500 {
-				pending = pending[len(pending)-1500:]
+			pending = append(pending, append([]byte(nil), pcm...))
+			if len(pending)-pendingHead > maxPendingChunks {
+				pendingHead = len(pending) - maxPendingChunks
+			}
+			if pendingHead >= maxPendingChunks {
+				n := copy(pending, pending[pendingHead:])
+				for i := n; i < len(pending); i++ {
+					pending[i] = nil
+				}
+				pending = pending[:n]
+				pendingHead = 0
 			}
 		}
 		liveMu.Unlock()
@@ -562,10 +580,11 @@ func (c *Controller) runSession(id int64, stopCh, cancelCh <-chan struct{}, ctx 
 		}
 		liveMu.Lock()
 		live = res.live
-		for _, p := range pending {
-			_ = live.Send(p)
+		for _, chunk := range pending[pendingHead:] {
+			_ = live.Send(chunk)
 		}
 		pending = nil
+		pendingHead = 0
 		liveMu.Unlock()
 		go func(s liveSession) {
 			for text := range s.Events() {

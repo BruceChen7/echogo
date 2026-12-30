@@ -86,6 +86,27 @@ func TestUpdateDeleteAndLegacyIDs(t *testing.T) {
 	}
 }
 
+func TestListCacheReturnsCopiesAndReloadsOnChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "entries.jsonl")
+	if err := Append(path, Entry{Raw: "one", Final: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	first := List(path)
+	if len(first) != 1 {
+		t.Fatalf("first = %+v", first)
+	}
+	first[0].Final = "mutated"
+	if again := List(path); len(again) != 1 || again[0].Final != "first" {
+		t.Fatalf("cache leaked caller mutation: %+v", again)
+	}
+	if err := Append(path, Entry{Raw: "two", Final: "second"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := List(path); len(got) != 2 || got[1].Final != "second" {
+		t.Fatalf("append not visible: %+v", got)
+	}
+}
+
 func TestFailedEntryAppendRetainsError(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "entries.jsonl")
 	if err := Append(path, Entry{Raw: "", Final: "", WAV: "/tmp/x.wav", Status: StatusFailed, Error: "本地识别失败"}); err != nil {

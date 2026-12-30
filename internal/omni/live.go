@@ -21,13 +21,15 @@ import (
 	"unicode/utf8"
 
 	"github.com/coder/websocket"
+
+	"echogo/internal/dsp"
+	"echogo/internal/vad"
 )
 
 const (
 	SampleRate = 16000
 	// liveResultTimeout bounds waiting for transcription.completed after transcription.done.
 	liveResultTimeout = 20 * time.Second
-	finalTimeout      = 120 * time.Second
 	connectTimeout    = 15 * time.Second
 	maxQueuedChunks   = 256
 )
@@ -132,7 +134,8 @@ func dialStream(ctx context.Context, ep endpoint, opts StreamOptions) (*Stream, 
 	s := &Stream{
 		ep: ep, conn: conn, ctx: sctx, cancel: scancel, sessionID: sessionID,
 		language: normalizeLang(opts.Language), prompt: opts.Prompt,
-		out: make(chan []byte, maxQueuedChunks), preview: true,
+		audio: make([]byte, 0, 64<<10),
+		out:   make(chan []byte, maxQueuedChunks), preview: true,
 		events: make(chan string, 32), completed: make(chan string, 1), readDone: make(chan struct{}),
 	}
 	go s.writeLoop()
@@ -192,23 +195,33 @@ func readEvent(ctx context.Context, conn *websocket.Conn) (realtimeEvent, error)
 	}
 }
 
+const audioAppendPrefix = `{"type":"input_audio_buffer.append","audio":"`
+const audioAppendSuffix = `"}`
+
 func (s *Stream) writeLoop() {
+	var frame []byte
 	for {
 		select {
 		case chunk := <-s.out:
 			s.mu.Lock()
-			preview := s.preview
-			s.mu.Unlock()
-			if !preview {
+			if !s.preview {
+				s.mu.Unlock()
 				continue
 			}
-			raw, _ := json.Marshal(map[string]string{
-				"type":  "input_audio_buffer.append",
-				"audio": base64.StdEncoding.EncodeToString(chunk),
-			})
+			encLen := base64.StdEncoding.EncodedLen(len(chunk))
+			need := len(audioAppendPrefix) + encLen + len(audioAppendSuffix)
+			if cap(frame) < need {
+				frame = make([]byte, need)
+			} else {
+				frame = frame[:need]
+			}
+			copy(frame, audioAppendPrefix)
+			base64.StdEncoding.Encode(frame[len(audioAppendPrefix):len(audioAppendPrefix)+encLen], chunk)
+			copy(frame[len(audioAppendPrefix)+encLen:], audioAppendSuffix)
+			s.mu.Unlock()
 			ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
 			s.writeMu.Lock()
-			err := s.conn.Write(ctx, websocket.MessageText, raw)
+			err := s.conn.Write(ctx, websocket.MessageText, frame)
 			s.writeMu.Unlock()
 			cancel()
 			if err != nil {
@@ -293,13 +306,14 @@ func (s *Stream) Send(pcm []byte) error {
 		s.mu.Unlock()
 		return errors.New("omni: stream already finished")
 	}
+	start := len(s.audio)
 	s.audio = append(s.audio, pcm...)
+	chunk := s.audio[start:]
 	preview := s.preview
 	s.mu.Unlock()
 	if preview {
-		clone := append([]byte(nil), pcm...)
 		select {
-		case s.out <- clone:
+		case s.out <- chunk:
 		default:
 			s.stopPreview()
 		}
@@ -317,7 +331,9 @@ func (s *Stream) Finish(ctx context.Context) (string, error) {
 	}
 	s.finished = true
 	preview := s.preview && s.readErr == nil
-	audio := append([]byte(nil), s.audio...)
+	s.preview = false
+	audio := s.audio
+	s.audio = nil
 	s.mu.Unlock()
 
 	text, err := s.finalHTTP(ctx, audio)
@@ -365,7 +381,7 @@ func (s *Stream) finishLive(ctx context.Context) (string, bool) {
 }
 
 func (s *Stream) finalHTTP(ctx context.Context, pcm []byte) (string, error) {
-	return transcribePCM(ctx, s.ep, pcm, s.language, s.prompt)
+	return transcribeOwnedPCM(ctx, s.ep, pcm, s.language, s.prompt)
 }
 
 func (r *Runtime) Transcribe(ctx context.Context, pcm []byte, opts StreamOptions) (string, error) {
@@ -378,32 +394,66 @@ func (r *Runtime) Transcribe(ctx context.Context, pcm []byte, opts StreamOptions
 }
 
 func transcribePCM(ctx context.Context, ep endpoint, pcm []byte, language, prompt string) (string, error) {
-	text, err := transcribePCMOnce(ctx, ep, pcm, language, prompt)
-	if err != nil {
-		return text, err
+	n := len(pcm) / 2 * 2
+	owned := append([]byte(nil), pcm[:n]...)
+	return transcribeOwnedPCM(ctx, ep, owned, language, prompt)
+}
+
+var finalBudgetFor = finalTimeoutFor
+
+func transcribeOwnedPCM(ctx context.Context, ep endpoint, pcm []byte, language, prompt string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, finalBudgetFor(pcm))
+	defer cancel()
+	prepared := dsp.ProcessFileInPlace(pcm, SampleRate, vad.Defaults())
+	if !prepared.Analysis.Speech {
+		return "", nil
 	}
 	terms := promptTerms(prompt)
-	if len(terms) == 0 {
-		return text, nil
+	var parts []string
+	offset := 0
+	for _, chunk := range splitChunks(prepared.PCM) {
+		samples := len(chunk) / 2
+		if !speechInRange(prepared.Analysis.Segments, offset, offset+samples) {
+			offset += samples
+			continue
+		}
+		text, err := transcribePCMOnce(ctx, ep, chunk, language, prompt)
+		if err != nil {
+			return "", err
+		}
+		if len(terms) > 0 {
+			text = trimEcho(ctx, ep, chunk, language, terms, text)
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		parts = append(parts, text)
+		offset += samples
 	}
-	text = trimEcho(ctx, ep, pcm, language, terms, text)
-	if err := ctx.Err(); err != nil {
-		return "", err
+	return joinParts(parts), nil
+}
+
+func speechInRange(segments []vad.Segment, from, to int) bool {
+	for _, s := range segments {
+		if s.Start < to && s.End > from {
+			return true
+		}
 	}
-	return text, nil
+	return false
 }
 
 func transcribePCMOnce(ctx context.Context, ep endpoint, pcm []byte, language, prompt string) (string, error) {
 	if len(pcm) == 0 {
 		return "", nil
 	}
-	fctx, cancel := context.WithTimeout(ctx, finalTimeout)
+	fctx, cancel := context.WithTimeout(ctx, finalTimeoutFor(pcm))
 	defer cancel()
 	seconds := float64(len(pcm)/2) / SampleRate
 	maxTokens := int(math.Ceil(seconds*28)) + 64
 	maxTokens = min(max(maxTokens, 256), 8192)
 
 	var body bytes.Buffer
+	body.Grow(len(pcm) + len(prompt) + len(language) + 1024)
 	w := multipart.NewWriter(&body)
 	field := func(k, v string) { _ = w.WriteField(k, v) }
 	field("model", ep.model)
@@ -421,7 +471,9 @@ func transcribePCMOnce(ctx context.Context, ep endpoint, pcm []byte, language, p
 	field("include_generation_metadata", "true")
 	field("audio_layout", "voxt_swift")
 	fw, _ := w.CreateFormFile("file", "audio.wav")
-	_, _ = fw.Write(pcmToWAV(pcm))
+	header := wavHeader(uint32(len(pcm)))
+	_, _ = fw.Write(header[:])
+	_, _ = fw.Write(pcm)
 	_ = w.Close()
 
 	req, err := http.NewRequestWithContext(fctx, http.MethodPost, ep.base()+"/v1/audio/transcriptions", &body)
@@ -597,8 +649,7 @@ func joinParts(parts []string) string {
 	return b.String()
 }
 
-func pcmToWAV(pcm []byte) []byte {
-	dataBytes := uint32(len(pcm))
+func wavHeader(dataBytes uint32) [44]byte {
 	var h [44]byte
 	copy(h[0:4], "RIFF")
 	binary.LittleEndian.PutUint32(h[4:8], 36+dataBytes)
@@ -613,8 +664,5 @@ func pcmToWAV(pcm []byte) []byte {
 	binary.LittleEndian.PutUint16(h[34:36], 16)
 	copy(h[36:40], "data")
 	binary.LittleEndian.PutUint32(h[40:44], dataBytes)
-	out := make([]byte, 0, 44+len(pcm))
-	out = append(out, h[:]...)
-	out = append(out, pcm...)
-	return out
+	return h
 }

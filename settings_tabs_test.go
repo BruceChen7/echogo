@@ -96,7 +96,7 @@ func TestSettingsTabNavigationAndPages(t *testing.T) {
 	if got := app.Find("id:settings-polish-baseurl").Text; !strings.Contains(got, "opencode.ai") {
 		t.Errorf("base url = %q", got)
 	}
-	if got := app.Find("id:settings-polish-minchars").Text; got != "4 个字符" {
+	if got := app.Find("id:settings-polish-minchars").Text; got != "1 个字符" {
 		t.Errorf("min chars = %q", got)
 	}
 	if got := app.Find("id:settings-polish-timeout").Text; got != "120 秒" {

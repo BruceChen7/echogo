@@ -51,6 +51,24 @@ func TestLoadPartialOverrides(t *testing.T) {
 	}
 }
 
+func TestLoadMigratesLegacyMinCharsToPolish(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ECHOGO_CONFIG_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"llm":{"minCharsToPolish":4}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.LLM.MinCharsToPolish != 1 {
+		t.Errorf("minCharsToPolish = %d, want 1", cfg.LLM.MinCharsToPolish)
+	}
+	if d := Default(); d.LLM.MinCharsToPolish != 1 {
+		t.Errorf("default minCharsToPolish = %d, want 1", d.LLM.MinCharsToPolish)
+	}
+}
+
 func TestLoadNormalizesASRProvider(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("ECHOGO_CONFIG_DIR", dir)

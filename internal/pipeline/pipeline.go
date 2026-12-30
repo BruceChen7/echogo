@@ -85,7 +85,7 @@ func (p Processor) ProcessText(ctx context.Context, raw string, frontPID int) (R
 	if err := ctx.Err(); err != nil {
 		return res, err
 	}
-	if p.Paster != nil {
+	if p.Paster != nil && strings.TrimSpace(res.Final) != "" {
 		outcome, err := p.Paster(res.Final, frontPID, p.RestoreDelay)
 		if err != nil {
 			return res, err

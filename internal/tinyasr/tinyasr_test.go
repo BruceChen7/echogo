@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"echogo/internal/testaudio"
 )
 
 func setupFake(t *testing.T, script string) {
@@ -76,12 +78,20 @@ cat >/dev/null
 printf '%s\n' '[{"text":"hello"},{"text":"world"}]'
 printf '%s\n' '[{"text":"中文"}]'
 `)
-	got, err := TranscribePCM(context.Background(), make([]byte, 3200), Options{Language: "zh"})
+	got, err := TranscribePCM(context.Background(), testaudio.SpeechPCM(1, 9000), Options{Language: "zh"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got != "hello world 中文" {
 		t.Errorf("transcribe = %q", got)
+	}
+}
+
+func TestTranscribePCMSkipsSilence(t *testing.T) {
+	setupFake(t, "#!/bin/sh\nexit 1\n")
+	got, err := TranscribePCM(context.Background(), make([]byte, 3200), Options{Language: "zh"})
+	if err != nil || got != "" {
+		t.Fatalf("silence = %q, %v", got, err)
 	}
 }
 

@@ -329,6 +329,52 @@ func TestCancelRecordingDiscardsWithoutPaste(t *testing.T) {
 	}
 }
 
+func TestSilenceDoesNotPasteEmptyText(t *testing.T) {
+	dir := t.TempDir()
+	cfg := testConfig(t, dir)
+	var (
+		capture *fakeCapture
+		pasted  string
+	)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		ctl := newController(cx, cfg)
+		ctl.authorize = func() error { return nil }
+		capture = &fakeCapture{ended: make(chan struct{})}
+		ctl.capture = func(_ int, samples func([]int16)) (captureStream, error) {
+			capture.mu.Lock()
+			capture.samples = samples
+			capture.mu.Unlock()
+			return capture, nil
+		}
+		ctl.openLive = func(context.Context, omni.StreamOptions) (liveSession, error) {
+			return newFakeLive(""), nil
+		}
+		ctl.pasteFn = func(text string, _ int, _ time.Duration) (paste.Outcome, error) {
+			pasted = text
+			return paste.Pasted, nil
+		}
+		return ctl.panelView(cx)
+	})
+	app.Press("id:start")
+	app.WaitUntil(2*time.Second, func() bool {
+		capture.mu.Lock()
+		defer capture.mu.Unlock()
+		return capture.samples != nil
+	})
+	capture.push(make([]int16, 16000))
+	app.Press("id:stop")
+	app.WaitUntil(2*time.Second, func() bool {
+		return app.Exists("id:warn") && strings.Contains(app.Find("id:warn").Text, "未识别到语音")
+	})
+	if pasted != "" {
+		t.Errorf("silence pasted %q", pasted)
+	}
+	entries := history.List(filepath.Join(dir, "history", "entries.jsonl"))
+	if len(entries) != 1 || entries[0].Status != history.StatusFailed || entries[0].Error != "未识别到语音" {
+		t.Errorf("history = %+v", entries)
+	}
+}
+
 func TestFailedRecognitionRetainsRecordingAndRetry(t *testing.T) {
 	dir := t.TempDir()
 	cfg := testConfig(t, dir)

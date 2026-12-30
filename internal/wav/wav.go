@@ -1,9 +1,11 @@
 package wav
 
 import (
+	"bufio"
 	"encoding/binary"
 	"errors"
 	"os"
+	"sync"
 )
 
 const (
@@ -12,7 +14,9 @@ const (
 )
 
 type Writer struct {
+	mu     sync.Mutex
 	f      *os.File
+	buf    *bufio.Writer
 	frames int64
 	closed bool
 }
@@ -31,6 +35,7 @@ func Create(path string) (*Writer, error) {
 		f.Close()
 		return nil, err
 	}
+	w.buf = bufio.NewWriterSize(f, 64<<10)
 	return w, nil
 }
 
@@ -54,10 +59,15 @@ func (w *Writer) writeHeader(dataBytes uint32) error {
 }
 
 func (w *Writer) WritePCM(pcm []byte) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return errors.New("wav: writer closed")
+	}
 	if len(pcm)%2 != 0 {
 		pcm = pcm[:len(pcm)-1]
 	}
-	if _, err := w.f.Write(pcm); err != nil {
+	if _, err := w.buf.Write(pcm); err != nil {
 		return err
 	}
 	w.frames += int64(len(pcm) / 2)
@@ -65,14 +75,22 @@ func (w *Writer) WritePCM(pcm []byte) error {
 }
 
 func (w *Writer) Duration() int64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	return w.frames * 1000 / Rate
 }
 
 func (w *Writer) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if w.closed {
 		return nil
 	}
 	w.closed = true
+	if err := w.buf.Flush(); err != nil {
+		w.f.Close()
+		return err
+	}
 	dataBytes := uint32(w.frames * 2)
 	if err := w.writeHeader(dataBytes); err != nil {
 		w.f.Close()

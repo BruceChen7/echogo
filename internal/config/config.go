@@ -10,6 +10,9 @@ import (
 const (
 	ASRProviderOmni    = "omni"
 	ASRProviderTinyASR = "tinyasr"
+
+	defaultMinCharsToPolish       = 1
+	legacyDefaultMinCharsToPolish = 4
 )
 
 type ASRConfig struct {
@@ -59,7 +62,7 @@ func Default() Config {
 			APIKeyEnv:        "OPENCODE_API_KEY",
 			DisableThinking:  true,
 			TimeoutSeconds:   120,
-			MinCharsToPolish: 4,
+			MinCharsToPolish: defaultMinCharsToPolish,
 		},
 		Hotkey:                 "alt+space",
 		CancelHotkey:           "escape",
@@ -182,8 +185,8 @@ func (c *Config) Normalize(home string) {
 	if c.LLM.TimeoutSeconds <= 0 {
 		c.LLM.TimeoutSeconds = 120
 	}
-	if c.LLM.MinCharsToPolish <= 0 {
-		c.LLM.MinCharsToPolish = 4
+	if c.LLM.MinCharsToPolish <= 0 || c.LLM.MinCharsToPolish == legacyDefaultMinCharsToPolish {
+		c.LLM.MinCharsToPolish = defaultMinCharsToPolish
 	}
 	if c.Hotkey == "" {
 		c.Hotkey = "alt+space"

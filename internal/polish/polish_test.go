@@ -58,6 +58,11 @@ func TestOpenAIPolishSendsPromptAndParsesReply(t *testing.T) {
 	if !strings.Contains(got.Messages[0].Content, "### 3.5 错别字与明显误识别") {
 		t.Errorf("system message should allow correcting clear Chinese typos: %q", got.Messages[0].Content)
 	}
+	for _, want := range []string{"口述标点", "这个方案这个方案不行", "可能被听成"} {
+		if !strings.Contains(got.Messages[0].Content, want) {
+			t.Errorf("system message missing %q", want)
+		}
+	}
 	if got.Messages[1].Content != "<input>\n呃那个我用 SwiftPM 试试\n</input>" {
 		t.Errorf("user message = %q", got.Messages[1].Content)
 	}

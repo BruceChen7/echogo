@@ -11,6 +11,7 @@ import (
 
 	"echogo/internal/config"
 	"echogo/internal/omni"
+	"echogo/internal/testaudio"
 )
 
 func TestControllerDispatchesTinyASRProvider(t *testing.T) {
@@ -51,7 +52,7 @@ esac
 	if text != "tiny-live" {
 		t.Errorf("live text = %q", text)
 	}
-	fileText, err := ctl.defaultTranscribe(context.Background(), make([]byte, 8), omni.StreamOptions{Language: "zh"})
+	fileText, err := ctl.defaultTranscribe(context.Background(), testaudio.SpeechPCM(1, 9000), omni.StreamOptions{Language: "zh"})
 	if err != nil {
 		t.Fatal(err)
 	}

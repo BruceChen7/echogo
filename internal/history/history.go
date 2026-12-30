@@ -42,9 +42,18 @@ type Result struct {
 	Time    string
 }
 
+type historyCacheEntry struct {
+	path    string
+	mod     time.Time
+	size    int64
+	entries []Entry
+}
+
 var (
-	mu     sync.Mutex
-	lastID atomic.Int64
+	mu      sync.Mutex
+	lastID  atomic.Int64
+	cacheMu sync.Mutex
+	cache   historyCacheEntry
 )
 
 func NewID(now time.Time) string {
@@ -68,9 +77,31 @@ func legacyID(e Entry) string {
 func List(path string) []Entry {
 	f, err := os.Open(path)
 	if err != nil {
+		invalidateCache(path)
 		return nil
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		invalidateCache(path)
+		return nil
+	}
+	cacheMu.Lock()
+	if cache.path == path && cache.mod.Equal(fi.ModTime()) && cache.size == fi.Size() {
+		out := append([]Entry(nil), cache.entries...)
+		cacheMu.Unlock()
+		return out
+	}
+	cacheMu.Unlock()
+	all := parseList(f)
+	cacheMu.Lock()
+	cache = historyCacheEntry{path: path, mod: fi.ModTime(), size: fi.Size(), entries: all}
+	out := append([]Entry(nil), all...)
+	cacheMu.Unlock()
+	return out
+}
+
+func parseList(f *os.File) []Entry {
 	var all []Entry
 	seen := map[string]int{}
 	sc := bufio.NewScanner(f)
@@ -94,6 +125,14 @@ func List(path string) []Entry {
 	return all
 }
 
+func invalidateCache(path string) {
+	cacheMu.Lock()
+	if cache.path == path {
+		cache = historyCacheEntry{}
+	}
+	cacheMu.Unlock()
+}
+
 func writeAll(path string, entries []Entry) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -112,16 +151,25 @@ func writeAll(path string, entries []Entry) error {
 		cleanup()
 		return err
 	}
+	bw := bufio.NewWriterSize(tmp, 64<<10)
 	for i := range entries {
 		line, err := json.Marshal(entries[i])
 		if err != nil {
 			cleanup()
 			return err
 		}
-		if _, err := tmp.Write(append(line, '\n')); err != nil {
+		if _, err := bw.Write(line); err != nil {
 			cleanup()
 			return err
 		}
+		if err := bw.WriteByte('\n'); err != nil {
+			cleanup()
+			return err
+		}
+	}
+	if err := bw.Flush(); err != nil {
+		cleanup()
+		return err
 	}
 	if err := tmp.Sync(); err != nil {
 		cleanup()
@@ -135,6 +183,7 @@ func writeAll(path string, entries []Entry) error {
 		_ = os.Remove(name)
 		return err
 	}
+	invalidateCache(path)
 	return nil
 }
 
@@ -162,9 +211,11 @@ func Append(path string, e Entry) error {
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(append(line, '\n')); err != nil {
+	line = append(line, '\n')
+	if _, err := f.Write(line); err != nil {
 		return err
 	}
+	invalidateCache(path)
 	return f.Chmod(0o600)
 }
 
